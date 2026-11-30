@@ -239,12 +239,32 @@ function login() {
     let exportFail = 0;
     const fail = (label, e) => { exportFail++; console.log('  ❌ ' + label + '：' + (e && e.message ? e.message : e)); };
 
+    /* 一次性把 7MB 字符串当 returnByValue 丢回来，CDP 会卡到超时（全年 10304 行实测 120 秒不返回）。
+       所以先在页面里求值存到 window，再按 1.5MB 切片逐段取回来拼。 */
+    const readBig = async (expr, label) => {
+      const t = Date.now();
+      const len = await evSoft('(function(){try{window.__bigTxt=String(' + expr + ');return window.__bigTxt.length}catch(e){return -1}})()', 180000);
+      if (typeof len !== 'number' || len < 0) { fail(label, '页面求值失败/超时'); return null; }
+      if (!len) { fail(label, '生成结果为空'); return null; }
+      const SLICE = 1500000;
+      let out = '';
+      for (let i = 0; i < len; i += SLICE) {
+        const part = await evSoft('window.__bigTxt.slice(' + i + ',' + (i + SLICE) + ')', 60000);
+        if (typeof part !== 'string') { fail(label, '第 ' + (Math.floor(i / SLICE) + 1) + ' 片取回失败'); return null; }
+        out += part;
+      }
+      await evSoft('window.__bigTxt=null', 10000);
+      console.log('  ⚙ ' + label + ' ' + (len / 1048576).toFixed(2) + ' MB（' + (Date.now() - t) + 'ms）');
+      return out;
+    };
+
     // 1) 页面数据（xlsx 用）
-    const t0 = Date.now();
-    const raw = await evSoft('JSON.stringify(lastProfitOrderData)', 120000);
-    if (!raw) fail('取页面数据', 'JSON.stringify 失败或超时');
-    else {
-      console.log('  页面数据 ' + (raw.length / 1048576).toFixed(2) + ' MB（' + (Date.now() - t0) + 'ms）');
+    const raw = await readBig('JSON.stringify(lastProfitOrderData)', '页面数据 JSON');
+    // 顺带做一次「浏览器自己 POST」的自检：真实按钮就是这么发的，
+    // 只要这里 200 + 有文件，说明页面上点「下载 Excel」不会因为数据大而失败。
+    const selfTest = await evSoft("(async function(){try{var r=await fetch('/api/ml/profit/report.xlsx',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:lastProfitOrderData,name:'selftest.xlsx'})});var b=await r.blob();return r.status+' / '+Math.round(b.size/1024)+' KB'}catch(e){return 'ERR '+e.message}})()", 240000);
+    console.log('  🔎 浏览器侧 POST 自检：' + (selfTest || '超时/无响应'));
+    if (raw) {
       try {
         const r = await postApi('/api/ml/profit/report.xlsx', { data: JSON.parse(raw), name: base + '.xlsx' });
         if (r.status !== 200) throw new Error('HTTP ' + r.status + ' ' + r.buf.toString('utf8').slice(0, 160));
@@ -254,10 +274,9 @@ function login() {
     }
 
     // 2) 报告 HTML（与按钮同函数；PDF 用截断版，和页面上「下载 PDF」完全一致）
-    const fullHtml = await evSoft('buildProfitReportHTML(lastProfitOrderData)', 120000);
-    if (fullHtml) { writeOut('html', Buffer.from(fullHtml, 'utf8')); }
-    else fail('HTML 报告', '生成超时');
-    const pdfHtml = await evSoft("buildProfitReportHTML(lastProfitOrderData,{orderLimit:(typeof PDF_ORDER_LIMIT!=='undefined'?PDF_ORDER_LIMIT:600)})", 120000);
+    const fullHtml = await readBig('buildProfitReportHTML(lastProfitOrderData)', 'HTML 报告');
+    if (fullHtml) writeOut('html', Buffer.from(fullHtml, 'utf8'));
+    const pdfHtml = await readBig("buildProfitReportHTML(lastProfitOrderData,{orderLimit:(typeof PDF_ORDER_LIMIT!=='undefined'?PDF_ORDER_LIMIT:600)})", 'PDF 报告 HTML');
     if (pdfHtml) {
       try {
         const r = await postApi('/api/ml/profit/report.pdf', { html: pdfHtml, name: base + '.pdf' }, 360000);
@@ -265,7 +284,7 @@ function login() {
         if (r.buf.slice(0, 5).toString() !== '%PDF-') throw new Error('不是 PDF 头');
         writeOut('pdf', r.buf);
       } catch (e) { fail('PDF', e); }
-    } else fail('PDF 报告 HTML', '生成超时');
+    }
 
     // 3) CSV：拦住 downloadCSV 拿到「表头 + 行」，自己拼成文件（不碰 Blob）
     const csvJson = await evSoft("(function(){var o=null,_f=window.downloadCSV;window.downloadCSV=function(n,h,r){o={n:n,h:h,r:r}};try{exportProfitProductsCSV()}finally{if(_f)window.downloadCSV=_f}return o?JSON.stringify({n:o.n,h:o.h,r:o.r}):''})()", 60000);
