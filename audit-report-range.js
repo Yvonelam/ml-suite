@@ -50,7 +50,8 @@ function login() {
   const dir = require('./cdp-tmp').profileDir('ml-rpt-');
   const child = spawn(browser, ['--headless=new', '--remote-debugging-port=' + DBG, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--no-proxy-server', '--hide-scrollbars', '--mute-audio', '--window-size=1440,1200', '--user-data-dir=' + dir, 'about:blank'], { stdio: 'ignore' });
   let ws = null, id = 0; const pending = new Map();
-  const send = (m, p = {}) => { const n = ++id; ws.send(JSON.stringify({ id: n, method: m, params: p })); return new Promise((res, rej) => { pending.set(n, { res, rej }); setTimeout(() => { if (pending.has(n)) { pending.delete(n); rej(new Error(m + ' timeout')); } }, 60000); }); };
+  // 60 秒不够：Excel/PDF 导出时页面要 stringify 几千行订单再转 base64，长区间会超
+  const send = (m, p = {}) => { const n = ++id; ws.send(JSON.stringify({ id: n, method: m, params: p })); return new Promise((res, rej) => { pending.set(n, { res, rej }); setTimeout(() => { if (pending.has(n)) { pending.delete(n); rej(new Error(m + ' timeout')); } }, 180000); }); };
   // 页面里抛异常时 Runtime.evaluate 只回一个没有 value 的 result，光看 undefined 完全查不出原因
   const ev = async e => {
     const r = await send('Runtime.evaluate', { expression: e, returnByValue: true, awaitPromise: true });
@@ -203,11 +204,16 @@ function login() {
     await ev("(function(){window.__files=[];var old=URL.createObjectURL;URL.createObjectURL=function(b){window.__files.push(b);return old.call(URL,b)};})()");
     const grab = async (btnId, ext, label) => {
       const before = await ev('(window.__files||[]).length') || 0;
+      console.log('  ⏳ ' + label + ' 生成中…（长区间要十几秒到一分钟）');
       await ev("(function(){document.getElementById('" + btnId + "').click();})()");
       let out = null;
       for (let i = 0; i < 300; i++) {
         const n = await ev('(window.__files||[]).length') || 0;
-        if (n > before) { out = await ev("(async function(){var b=window.__files[window.__files.length-1];var ab=await b.arrayBuffer();var u=new Uint8Array(ab),bin='';for(var i=0;i<u.length;i++)bin+=String.fromCharCode(u[i]);return {size:b.size,b64:btoa(bin)}})()"); break; }
+        if (n > before) {
+          // 用 FileReader 转 dataURL：几千行的 xlsx 用 JS 逐字节拼 btoa 会卡到超时
+          out = await ev("(async function(){var b=window.__files[window.__files.length-1];var s=await new Promise(function(r){var f=new FileReader();f.onload=function(){r(f.result)};f.readAsDataURL(b)});return {size:b.size,b64:String(s).split(',')[1]||''}})()");
+          break;
+        }
         await sleep(500);
       }
       if (!out) { console.log('  ❌ ' + label + ' 没产出'); return null; }
