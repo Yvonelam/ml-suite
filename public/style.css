@@ -681,6 +681,7 @@ a.pp-card:hover{border-color:#3a3a46;background:rgba(255,255,255,.05);transform:
 .pp-units{color:var(--ink)}.pp-units b{font-size:13px;color:var(--ok)}
 .pp-orders{color:var(--mut)}
 .pp-dead{color:var(--bad);border:1px solid rgba(255,90,90,.3);border-radius:5px;padding:0 4px;font-size:9px}
+.pp-share{color:var(--ac);border:1px solid rgba(59,130,246,.32);border-radius:5px;padding:0 4px;font-size:9px}
 .pp-money{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-top:5px;font-size:10px;color:var(--mut)}
 .pp-profit{color:var(--ok);font-weight:700;font-variant-numeric:tabular-nums}
 .pp-profit.negative{color:var(--bad)}

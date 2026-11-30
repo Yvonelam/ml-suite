@@ -549,6 +549,8 @@ function renderProfitProducts(data){
       ?'<img class="pp-img" src="'+escHtml(thumb)+'" alt="" loading="lazy" referrerpolicy="no-referrer">'
       :'<span class="pp-img pp-img-ph">'+escHtml(String(name||'?').slice(0,1).toUpperCase())+'</span>';
     const pending=(Number(p.lines)||0)-(Number(p.computed)||0)-(Number(p.cancelledLines)||0);
+    // 销量占比：一年几万件的时候，光看绝对件数分不出「这个系列到底占多大份量」
+    const share=validUnits?((Number(p.units)||0)/validUnits*100):0;
     // 系列名单独一行（大字号），下面小字只给「几个 Listing / 最近出货」，标题一个字都不展示
     const sub=useSeries
       ?(fmt(p.listingCount||1)+' 个 Listing'+(p.lastDate?' · 最近出货 '+escHtml(String(p.lastDate).slice(0,10)):''))
@@ -557,6 +559,7 @@ function renderProfitProducts(data){
       +'<div class="pp-title pp-series" title="'+(useSeries?'系列 ':'')+escHtml(name)+'">'+escHtml(name)+(useSeries?'<span class="pp-series-tag">系列</span>':'')+'</div>'
       +'<div class="pp-id" title="'+escHtml((p.itemIds||[]).join('、'))+'">'+sub+'</div>'
       +'<div class="pp-metrics"><span class="pp-units"><b>'+fmt(p.units||0)+'</b> 件</span><span class="pp-orders">'+fmt(p.orders||0)+' 单</span>'
+        +(share>0?'<span class="pp-share" title="占本区间有效件数的比例">销量占比 '+share.toFixed(1)+'%</span>':'')
         +((Number(p.cancelledUnits)||0)?'<span class="pp-dead" title="该系列在所选区间有取消 / 退款件数，不计入利润">取消 '+fmt(p.cancelledUnits)+' 件</span>':'')+'</div>'
       +'<div class="pp-money"><span title="折合 '+money(p.revenueCny,'CNY')+'">收入 '+money(p.revenue,lcur)+'</span>'
         +'<span class="pp-profit '+cls+'">利润 '+money(profit,'CNY')+'</span></div>'
@@ -667,29 +670,15 @@ function mergeProfitData(parts,from,to){
   const T={};for(const k of ['allOrders','orders','cancelledOrders','ordersWithMultiItem','lines','validLines','matched','unmatched','units','validUnits','cancelledUnits','profitUnits','cancelledRevenueCny','profitCny'])
     T[k]=r2v(good.reduce((s,p)=>s+(Number((p.totals||{})[k])||0),0));
   T.cancelledRevenueCny=r2v(T.cancelledRevenueCny);
-  // 广告：单段都 ≤90 天，所以每段都是合法请求。但平台**只保留近 90 天**的指标
-  //（实测：2026-09-01 能取，2026-08-01 返回 bad_request），所以「近一年」里老的那几段必然取不到。
-  // 这种「部分覆盖」必须如实标出来，否则净利润会悄悄偏大（只扣了最近三个月的广告费却当成全年）。
-  const chunks=profitChunks(from,to);
-  const adsList=good.map(p=>p.ads||{});
-  const okIdx=[],missIdx=[];
-  // 用 parts（与 chunks 一一对应）算覆盖范围，别用 good —— 万一某段返回 ok:false，索引会错位
-  parts.forEach((p,i)=>{((p&&p.ok&&p.ads&&p.ads.available)?okIdx:missIdx).push(i);});
-  const adsAvailable=okIdx.length>0,adsPartial=adsAvailable&&missIdx.length>0;
-  const coverFrom=adsAvailable?chunks[okIdx[0]].from:null;
-  const coverTo=adsAvailable?chunks[okIdx[okIdx.length-1]].to:null;
+  /* 广告：长区间**干脆不统计**（平台只保留近 90 天指标，实测 2026-09-01 能取、2026-08-01 直接
+     bad_request）。绝不拿「只覆盖最近三个月」的广告费去减全年利润 —— 半截数字比没有更误导。
+     所以长区间只看订单利润与销量，要扣广告费把区间缩到 90 天以内。 */
   const ads={
-    available:adsAvailable,partial:adsPartial,
-    currency:last.ads?.currency||'BRL',
-    costLocal:r2v(adsList.reduce((s,a)=>s+(Number(a.costLocal)||0),0)),
-    costCny:r2v(adsList.reduce((s,a)=>s+(Number(a.costCny)||0),0)),
-    fxPublishedAt:last.ads?.fxPublishedAt||'',
-    covers:adsAvailable?{from:coverFrom,to:coverTo}:null,
-    error:!adsAvailable
-      ?(adsList.find(a=>a.error)?.error||'部分分段广告读取失败')
-      :(adsPartial?('广告指标平台只保留近 90 天，本区间只有 '+coverFrom+' 至 '+coverTo+' 能取到，更早的 '+(missIdx.length)+' 段未计入'):''),
+    available:false,partial:false,currency:(good[0]&&good[0].ads&&good[0].ads.currency)||'BRL',
+    costLocal:null,costCny:null,fxPublishedAt:'',covers:null,
+    error:'长区间不统计广告费（平台只保留近 90 天指标）；要扣广告费请把区间缩到 90 天以内',
   };
-  T.profitAfterAdsCny=ads.available?r2v(T.profitCny-ads.costCny):null;
+  T.profitAfterAdsCny=null;
   const revCny=series.reduce((s,x)=>s+(Number(x.revenueCny)||0),0);
   T.margin=revCny?Math.round(T.profitCny/revCny*10000)/100:null;
   const fx={};for(const p of good)for(const [k,v] of Object.entries(p.fx||{})){

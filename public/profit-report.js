@@ -111,6 +111,7 @@ function buildProfitReportHTML(d, opt) {
 
   // 每产品：把原币费用折成人民币，方便「收入 - 成本 = 利润」在表里能对上
   const fxOf = c => Number((fx[c] || {}).localPerCny) || Number((d.orders.find(x => x.currency === c) || {}).fxRate) || 0;
+  const unitsTotal = products.reduce((s, p) => s + (Number(p.units) || 0), 0);
   const rows = products.map((p, i) => {
     const rate = fxOf(lcur) || Number((d.orders.find(x => x.currency === lcur) || {}).fxRate) || 0;
     const feeCny = rate ? p.saleFee / rate : null;
@@ -120,6 +121,7 @@ function buildProfitReportHTML(d, opt) {
     return {
       rank: i + 1, p, rate, feeCny, shipCny, taxCny, costAll,
       profitShare: Number(T.profitCny) ? (Number(p.profitCny) || 0) / Number(T.profitCny) * 100 : null,
+      unitsShare: unitsTotal ? (Number(p.units) || 0) / unitsTotal * 100 : null,
     };
   });
 
@@ -140,6 +142,7 @@ function buildProfitReportHTML(d, opt) {
       <td class="num">${r.rank}</td>
       <td class="name"><b>${escHtml(labelOf(p))}</b><small>${escHtml(subOf(p))}</small></td>
       <td class="num">${rptNum(p.units)}</td>
+      <td class="num">${r.unitsShare == null || !isFinite(r.unitsShare) ? '—' : rptPct(r.unitsShare)}</td>
       <td class="num">${rptNum(p.orders)}</td>
       <td class="num">${p.cancelledUnits ? rptNum(p.cancelledUnits) : '—'}</td>
       <td class="num">${rptNum(p.revenue, 2)}</td>
@@ -156,6 +159,7 @@ function buildProfitReportHTML(d, opt) {
   const productSum = `<tr class="sum">
       <td></td><td>合计 ${rptNum(products.length)} 个${bySeries ? '系列' : '产品'}</td>
       <td class="num">${rptNum(products.reduce((s, p) => s + (p.units || 0), 0))}</td>
+      <td class="num">100.00%</td>
       <td class="num">${rptNum(products.reduce((s, p) => s + (p.orders || 0), 0))}</td>
       <td class="num">${rptNum(products.reduce((s, p) => s + (p.cancelledUnits || 0), 0))}</td>
       <td class="num">${rptNum(products.reduce((s, p) => s + (p.revenue || 0), 0), 2)}</td>
@@ -285,7 +289,7 @@ function buildProfitReportHTML(d, opt) {
 <table>
   <thead><tr>
     <th class="num">#</th><th>系列（型号）</th>
-    <th class="num">有效件数</th><th class="num">订单数</th><th class="num">取消件</th>
+    <th class="num">有效件数</th><th class="num">销量占比</th><th class="num">订单数</th><th class="num">取消件</th>
     <th class="num">收入（${escHtml(lcur)}）</th><th class="num">收入（折¥）</th>
     <th class="num">平台佣金（${escHtml(lcur)}）</th><th class="num">尾程运费（${escHtml(lcur)}）</th><th class="num">税费（${escHtml(lcur)}）</th>
     <th class="num">成本+头程（¥）</th><th class="num">利润（¥）</th><th class="num">利润率</th><th class="num">利润占比</th>
@@ -407,12 +411,15 @@ function exportProfitProductsCSV() {
   const bySeries = Array.isArray(d.series) && d.series.length > 0;
   const rows0 = bySeries ? d.series : d.products;
   const headers = bySeries
-    ? ['系列（型号）', 'Listing 数', 'Listing ID', '件数', '订单数', '取消件数', '收入(' + lcur + ')', '收入(¥)', '平台佣金(' + lcur + ')', '尾程运费(' + lcur + ')', '税费(' + lcur + ')', '成本+头程(¥)', '利润(¥)', '利润率%']
-    : ['产品', 'Listing', '件数', '订单数', '取消件数', '收入(' + lcur + ')', '收入(¥)', '平台佣金(' + lcur + ')', '尾程运费(' + lcur + ')', '税费(' + lcur + ')', '成本+头程(¥)', '利润(¥)', '利润率%'];
+    ? ['系列（型号）', 'Listing 数', 'Listing ID', '有效件数', '销量占比%', '订单数', '取消件数', '收入(' + lcur + ')', '收入(¥)', '平台佣金(' + lcur + ')', '尾程运费(' + lcur + ')', '税费(' + lcur + ')', '成本+头程(¥)', '利润(¥)', '利润率%']
+    : ['产品', 'Listing', '有效件数', '销量占比%', '订单数', '取消件数', '收入(' + lcur + ')', '收入(¥)', '平台佣金(' + lcur + ')', '尾程运费(' + lcur + ')', '税费(' + lcur + ')', '成本+头程(¥)', '利润(¥)', '利润率%'];
   const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const unitsTotal = rows0.reduce((s, p) => s + (Number(p.units) || 0), 0);
   const rows = rows0.map(p => {
     const tail = [
-      p.units || 0, p.orders || 0, p.cancelledUnits || 0,
+      p.units || 0,
+      unitsTotal ? ((Number(p.units) || 0) / unitsTotal * 100).toFixed(2) : '',
+      p.orders || 0, p.cancelledUnits || 0,
       (Number(p.revenue) || 0).toFixed(2), (Number(p.revenueCny) || 0).toFixed(2),
       (Number(p.saleFee) || 0).toFixed(2), (Number(p.shipping) || 0).toFixed(2), (Number(p.tax) || 0).toFixed(2),
       (Number(p.cost) || 0).toFixed(2), (Number(p.profitCny) || 0).toFixed(2),
