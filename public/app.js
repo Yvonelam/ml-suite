@@ -1107,8 +1107,15 @@ function bindThemeMenu() {
   });
   document.addEventListener('click', e => { if (!menu.hidden && !e.target.closest('#themeMenu')) close(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !menu.hidden) close(); });
-  // 转屏 / 缩放后原来的坐标就不对了，直接收起，下次点会重新贴边
-  window.addEventListener('resize', () => { if (!menu.hidden) close(); });
+  /* 转屏 / 宽度变化后原来的坐标就不对了，直接收起，下次点会重新贴边。
+     只认宽度变化 —— 手机上滚动时地址栏收起会触发 resize（高度变了、宽度没变），
+     那时候把面板关掉纯属捣乱。 */
+  let lastW = innerWidth;
+  window.addEventListener('resize', () => {
+    if (innerWidth === lastW) return;
+    lastW = innerWidth;
+    if (!menu.hidden) close();
+  });
   $$('.theme-item').forEach(b => b.addEventListener('click', () => { applyTheme(b.dataset.t); close(); }));
 }
 bindThemeMenu();
