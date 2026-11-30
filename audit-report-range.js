@@ -62,6 +62,20 @@ function login() {
     }
     return r && r.result ? r.result.value : undefined;
   };
+  /* 探活专用：页面主线程被卡住时 Runtime.evaluate 会一直不返回，
+     一次超时就把整轮审计干掉太亏 —— 用软超时，只报告「卡了多久」，继续等。 */
+  const evSoft = async (e, ms = 8000) => {
+    const p = send('Runtime.evaluate', { expression: e, returnByValue: true, awaitPromise: true });
+    p.catch(() => { });
+    const r = await Promise.race([p, sleep(ms).then(() => null)]);
+    if (!r) return undefined;
+    if (r.exceptionDetails) {
+      const desc = (r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text || '';
+      console.log('  ⚠ 页面求值报错：' + String(desc).split('\n')[0].slice(0, 200));
+      return undefined;
+    }
+    return r.result ? r.result.value : undefined;
+  };
   const waitJson = async url => new Promise((res, rej) => { http.get(url, r => { let d = ''; r.on('data', c => d += c); r.on('end', () => { try { res(JSON.parse(d)); } catch (e) { rej(e); } }); }).on('error', rej); });
 
   try {
@@ -72,6 +86,7 @@ function login() {
     await new Promise((res, rej) => { ws.addEventListener('open', res); ws.addEventListener('error', () => rej(new Error('ws'))); });
     ws.addEventListener('message', e => { let m; try { m = JSON.parse(e.data); } catch (x) { return; } if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); } });
     await send('Runtime.enable'); await send('Page.enable'); await send('Network.enable');
+    try { await send('Inspector.enable'); } catch (e) { }
     const ck = await login();
     await send('Network.setCookie', { name: 'ml_session', value: ck, url: HOST + '/', path: '/' });
     await send('Page.navigate', { url: HOST + '/index.html#profit' });
@@ -206,9 +221,17 @@ function login() {
       const before = await ev('(window.__files||[]).length') || 0;
       console.log('  ⏳ ' + label + ' 生成中…（长区间要十几秒到一分钟）');
       await ev("(function(){document.getElementById('" + btnId + "').click();})()");
-      let out = null;
-      for (let i = 0; i < 300; i++) {
-        const n = await ev('(window.__files||[]).length') || 0;
+      let out = null, slow = 0, warned = false;
+      for (let i = 0; i < 400; i++) {
+        const n = await evSoft('(window.__files||[]).length', 5000);
+        if (n === undefined) {
+          // 页面主线程没响应（大文件 stringify / 渲染进程忙）。不直接判死，继续等并报出来
+          slow++;
+          if (!warned && slow >= 6) { warned = true; console.log('  ⚠ 页面主线程已 ' + (slow * 5) + ' 秒无响应，继续等待…'); }
+          if (slow > 120) { console.log('  ❌ ' + label + '：页面 10 分钟无响应，放弃'); break; }
+          continue;
+        }
+        slow = 0;
         if (n > before) {
           // 用 FileReader 转 dataURL：几千行的 xlsx 用 JS 逐字节拼 btoa 会卡到超时
           out = await ev("(async function(){var b=window.__files[window.__files.length-1];var s=await new Promise(function(r){var f=new FileReader();f.onload=function(){r(f.result)};f.readAsDataURL(b)});return {size:b.size,b64:String(s).split(',')[1]||''}})()");
@@ -223,10 +246,13 @@ function login() {
       console.log('  📄 ' + f + '（' + Math.round(out.size / 1024) + ' KB）');
       return f;
     };
-    await grab('profitExportXlsx', 'xlsx', 'Excel');
-    await grab('profitExportPdf', 'pdf', 'PDF');
-    await grab('profitExportReport', 'html', 'HTML');
-    await grab('profitExportCsv', 'csv', 'CSV');
+    // 四份逐个导；某一份把页面搞卡了就记下来继续下一份，不要一个失败全废
+    let exportFail = 0;
+    for (const [btn, ext, label] of [['profitExportXlsx', 'xlsx', 'Excel'], ['profitExportPdf', 'pdf', 'PDF'], ['profitExportReport', 'html', 'HTML'], ['profitExportCsv', 'csv', 'CSV']]) {
+      try { if (!(await grab(btn, ext, label))) exportFail++; }
+      catch (e) { exportFail++; console.log('  ❌ ' + label + ' 导出中断：' + e.message); }
+    }
+    if (exportFail) { console.log('\n⚠ 有 ' + exportFail + ' 份没导出成功'); process.exitCode = 1; }
   } catch (e) {
     console.error('❌ ' + e.message);
     process.exitCode = 1;
