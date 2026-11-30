@@ -550,8 +550,14 @@ function renderProfitProducts(data){
 async function loadProfitOrders(refresh=false){
   const status=$('#profitOrderStatus'),from=$('#profitOrderFrom')?.value,to=$('#profitOrderTo')?.value;if(!status||!from||!to)return;
   if(from>to){status.textContent='开始日期不能晚于结束日期。';return;}
-  status.textContent='正在读取订单并匹配 Listing 成本…';$('#profitOrderApply').disabled=true;
-  try{const d=await mlGet('/api/ml/profit/orders?from='+encodeURIComponent(from)+'&to='+encodeURIComponent(to)+(refresh?'&refresh=1':''));renderProfitOrders(d);
+  const applyBtn=$('#profitOrderApply');
+  if(applyBtn)applyBtn.disabled=true;
+  try{
+    let d;
+    // 超过 90 天走「分段 + 合并」：广告接口硬限制 90 天，超了整页会 400
+    if(daysSpan(from,to)>ADS_LIMIT_DAYS)d=await loadProfitOrdersChunked(from,to,refresh,status);
+    else{status.textContent='正在读取订单并匹配 Listing 成本…';d=await mlGet('/api/ml/profit/orders?from='+encodeURIComponent(from)+'&to='+encodeURIComponent(to)+(refresh?'&refresh=1':''));}
+    renderProfitOrders(d);
     // 状态行必须把「平台共多少单 / 实际抓到多少单」摆出来，否则少抓了也看不出来（原来 779 单只显示 465 单就是这个坑）
     const T=d.totals||{};
     status.textContent='订单范围：'+d.range.from+' 至 '+d.range.to
@@ -562,9 +568,100 @@ async function loadProfitOrders(refresh=false){
       +(d.ads?.available?' · 已读取当前期间广告总额 '+money(d.ads.costLocal,d.ads.currency||'BRL')+'（折合 '+money(d.ads.costCny,'CNY')+'）': ' · 广告费未计入净利润：'+(d.ads?.error||'广告数据读取失败'))
       +' · 已计算 '+fmt(T.matched||0)+' / '+fmt(T.validLines||0)+' 行'
       +((T.unmatched||0)?' · '+fmt(T.unmatched)+' 行待核对，请查看各行原因':'')
-      +(d.cached?' · 缓存数据':' · 已更新');}
+      +(d.chunked?' · 已按 '+d.chunked+' 段合并':'')
+      +(d.cached?' · 缓存数据':' · 已更新');
+  }
   catch(e){$('#profitOrderSummary').hidden=true;$('#profitOrderRows').innerHTML='<tr><td colspan="9" class="empty">'+escHtml(e.message)+'</td></tr>';status.textContent='订单读取失败：'+e.message;}
-  finally{$('#profitOrderApply').disabled=false;}
+  finally{if(applyBtn)applyBtn.disabled=false;}
+}
+
+/* ---- 长区间（按年）支持：分段查询 + 合并 ----
+   美客多广告指标接口是**硬限制**：「difference between dates must be less than equals to 90 days」，
+   超过 90 天直接 400，所以整个利润页以前被卡死在 90 天。
+   但订单 / 利润本身没有这个限制 —— 那就按月/45 天切段，逐段查完在浏览器里合并。
+   分段还有个附带好处：公网走 Cloudflare 隧道单条请求约 100 秒会被断，
+   每段只要几十秒，既能过隧道，进度也能实时显示（否则全年一条请求必然超时）。 */
+const ADS_LIMIT_DAYS = 90;      // 与后端 ADS_MAX_DAYS 一致
+const PROFIT_CHUNK_DAYS = 45;   // 每段最多 45 天：单段约 30~40 秒，远低于隧道 100 秒上限
+
+function daysSpan(from,to){
+  const a=new Date(from+'T12:00:00Z'),b=new Date(to+'T12:00:00Z');
+  if(isNaN(a)||isNaN(b))return 0;
+  return Math.round((b-a)/86400000)+1;
+}
+function profitChunks(from,to){
+  const out=[];let cur=from;let guard=0;
+  while(cur<=to&&guard++<80){
+    const e=new Date(cur+'T12:00:00Z');e.setUTCDate(e.getUTCDate()+PROFIT_CHUNK_DAYS-1);
+    let end=e.toISOString().slice(0,10);if(end>to)end=to;
+    out.push({from:cur,to:end});
+    if(end>=to)break;
+    const n=new Date(end+'T12:00:00Z');n.setUTCDate(n.getUTCDate()+1);cur=n.toISOString().slice(0,10);
+  }
+  return out;
+}
+const r2v=v=>Math.round((Number(v)||0)*100)/100;
+function mergeProfitData(parts,from,to){
+  const good=parts.filter(p=>p&&p.ok);
+  if(!good.length)throw new Error('各分段都读取失败：'+((parts[0]&&parts[0].error)||'未知错误'));
+  const sum=(arr,k)=>arr.reduce((s,x)=>s+(Number(x[k])||0),0);
+  const last=good[good.length-1];
+  const orders=[];good.forEach(p=>orders.push(...(p.orders||[])));
+  // 商品 / 系列：按 key 合并，件数与金额相加，出现最多的那段的标题与主图优先
+  const mergeRows=(rowsOf,keyOf)=>{
+    const map=new Map();
+    for(const p of good)for(const r of (rowsOf(p)||[])){
+      const k=keyOf(r);let m=map.get(k);
+      if(!m){m={...r};map.set(k,m);continue;}
+      for(const f of ['units','orders','cancelledUnits','cancelledOrders','cancelledLines','revenue','saleFee','shipping','tax','cost','profit','profitCny','revenueCny','computed','lines'])m[f]=(Number(m[f])||0)+(Number(r[f])||0);
+      if(String(r.lastDate||'')>String(m.lastDate||''))m.lastDate=r.lastDate;
+      if((Number(r.units)||0)>(Number(m.units)||0)){m.title=r.title;m.thumbnail=r.thumbnail;m.permalink=r.permalink;}
+      if(Array.isArray(r.itemIds))m.itemIds=[...new Set([...(m.itemIds||[]),...r.itemIds])];
+    }
+    for(const m of map.values()){
+      m.revenue=r2v(m.revenue);m.saleFee=r2v(m.saleFee);m.shipping=r2v(m.shipping);m.tax=r2v(m.tax);m.cost=r2v(m.cost);
+      m.profit=r2v(m.profit);m.profitCny=r2v(m.profitCny);m.revenueCny=r2v(m.revenueCny);
+      m.margin=m.revenueCny?r2v(m.profitCny/m.revenueCny*100):null;
+      if(Array.isArray(m.itemIds))m.listingCount=m.itemIds.length;
+    }
+    return [...map.values()];
+  };
+  const products=mergeRows(p=>p.products,r=>r.itemId||'');
+  const series=mergeRows(p=>p.series,r=>r.series||'未识别型号')
+    .sort((a,b)=>(b.units||0)-(a.units||0)||(b.profitCny||0)-(a.profitCny||0));
+  const T={};for(const k of ['allOrders','orders','cancelledOrders','ordersWithMultiItem','lines','validLines','matched','unmatched','units','validUnits','cancelledUnits','profitUnits','cancelledRevenueCny','profitCny'])
+    T[k]=r2v(good.reduce((s,p)=>s+(Number((p.totals||{})[k])||0),0));
+  T.cancelledRevenueCny=r2v(T.cancelledRevenueCny);
+  // 广告：各段相加（每段都 ≤90 天，单段合法）；只要有一段没取到就整体标为不可用，别给出半个数
+  const adsList=good.map(p=>p.ads||{});
+  const adsOk=adsList.every(a=>a.available);
+  const ads={available:adsOk,currency:last.ads?.currency||'BRL',
+    costLocal:r2v(adsList.reduce((s,a)=>s+(Number(a.costLocal)||0),0)),
+    costCny:r2v(adsList.reduce((s,a)=>s+(Number(a.costCny)||0),0)),
+    fxPublishedAt:last.ads?.fxPublishedAt||'',error:adsOk?'':(adsList.find(a=>!a.available)?.error||'部分分段广告读取失败')};
+  T.profitAfterAdsCny=ads.available?r2v(T.profitCny-ads.costCny):null;
+  const revCny=series.reduce((s,x)=>s+(Number(x.revenueCny)||0),0);
+  T.margin=revCny?Math.round(T.profitCny/revCny*10000)/100:null;
+  const fx={};for(const p of good)for(const [k,v] of Object.entries(p.fx||{})){
+    const old=fx[k];if(!old||String(v.publishedAt||'')>=String(old.publishedAt||''))fx[k]=v;
+  }
+  return {ok:true,range:{from,to},currency:'CNY',chunked:good.length,
+    cached:good.every(p=>p.cached),truncated:good.some(p=>p.truncated),
+    apiTotal:good.reduce((s,p)=>s+(Number(p.apiTotal)||0),0),
+    pulled:good.reduce((s,p)=>s+(Number(p.pulled)||0),0),
+    taxRate:last.taxRate,defaultTaxRate:last.defaultTaxRate,strategy:'chunked',
+    orders,products,series,ads,fx,totals:T,updatedAt:Date.now()};
+}
+async function loadProfitOrdersChunked(from,to,refresh,status){
+  const chunks=profitChunks(from,to),parts=[];
+  for(let i=0;i<chunks.length;i++){
+    const c=chunks[i];
+    status.textContent='区间 '+from+' 至 '+to+' 超过 90 天，按 '+chunks.length+' 段读取（第 '+(i+1)+'/'+chunks.length+' 段：'+c.from+' ~ '+c.to+'）…';
+    try{
+      parts.push(await mlGet('/api/ml/profit/orders?from='+encodeURIComponent(c.from)+'&to='+encodeURIComponent(c.to)+(refresh?'&refresh=1':'')));
+    }catch(e){throw new Error('第 '+(i+1)+' 段（'+c.from+' ~ '+c.to+'）读取失败：'+(e.message||e));}
+  }
+  return mergeProfitData(parts,from,to);
 }
 /* ---- 税费估算税率：输入框按百分比显示，存到服务器按小数 ---- */
 function showTaxRateState(text, bad) {
