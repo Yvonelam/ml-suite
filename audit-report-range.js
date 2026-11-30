@@ -243,6 +243,9 @@ function login() {
        所以先在页面里求值存到 window，再按 1.5MB 切片逐段取回来拼。 */
     const readBig = async (expr, label) => {
       const t = Date.now();
+      // 先探活：渲染进程挂了的话后面全是超时，得先知道是「页面死了」还是「字符串太大」
+      const alive = await evSoft('1+1', 6000);
+      if (alive !== 2) { fail(label, '页面已无响应（渲染进程可能被大区间撑挂了）'); return null; }
       const len = await evSoft('(function(){try{window.__bigTxt=String(' + expr + ');return window.__bigTxt.length}catch(e){return -1}})()', 180000);
       if (typeof len !== 'number' || len < 0) { fail(label, '页面求值失败/超时'); return null; }
       if (!len) { fail(label, '生成结果为空'); return null; }
