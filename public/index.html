@@ -168,7 +168,7 @@
       <div class="panel" id="profitPanelOrders">
       <div class="card pad profit-order-card">
         <div class="profit-order-head"><div><h2>按订单计算利润</h2><p>选择下单日期范围；订单收入 / 平台佣金按当地币显示，成本、头程与订单利润按人民币显示。主页汇总读取所选期间 Product Ads 广告总额，按中国银行最新牌价折算并从总利润扣除；不分摊到 Listing，逐单明细和订单件数保持原样。</p></div><div class="profit-order-controls">
-          <div class="seg" id="profitOrderRange"><button data-range="today" class="on">当天</button><button data-range="7">近 7 天</button><button data-range="30">近 30 天</button><button data-range="custom">自定义</button></div>
+          <div class="seg wrap" id="profitOrderRange"><button data-range="today" class="on">当天</button><button data-range="7">近 7 天</button><button data-range="30">近 30 天</button><button data-range="90">近 90 天</button><button data-range="year">近一年</button><button data-range="ytd">今年</button><button data-range="custom">自定义</button></div>
           <div class="profit-order-dates"><input type="date" id="profitOrderFrom"><span>至</span><input type="date" id="profitOrderTo"><button class="btn y" id="profitOrderApply" type="button">查询并计算</button></div>
         </div></div>
         <div class="profit-rate-bar"><b>税费估算税率</b><input type="number" id="profitTaxRate" min="0" max="99" step="0.1" value="8" aria-label="税费估算税率（百分比）"><span class="unit">%</span><button class="btn y" id="profitTaxRateSave" type="button">保存并重算</button><span class="profit-rate-state" id="profitTaxRateState" aria-live="polite"></span><span class="profit-rate-note">平台未代扣税时（巴西站 <code>order.taxes</code> 为空），按<b>订单收入 × 该税率</b>估算税费并计入利润</span></div>

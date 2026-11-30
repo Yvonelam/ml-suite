@@ -136,6 +136,7 @@ footer{padding:6px 28px 28px;color:var(--mut);font-size:12px}
 .cph{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;padding:18px 20px 0}
 .cph .nums{display:flex;gap:30px}.nums .ck b{display:block;font-size:26px;font-weight:600;letter-spacing:-.02em}.nums .ck span{font-size:12px;color:var(--mut)}#kg{color:var(--ok)}
 .seg{display:inline-flex;background:var(--s3);border:1px solid var(--bd);border-radius:9px;padding:2px}
+.seg.wrap{flex-wrap:wrap;gap:2px;max-width:100%}
 .seg button{border:0;background:none;border-radius:7px;padding:5px 12px;font-size:12.5px;color:var(--tx2);cursor:pointer}.seg button.on{background:var(--bd2);color:#fff}
 .cw{position:relative;padding:6px 14px 12px}.cw svg{width:100%;height:auto;display:block;overflow:visible;cursor:crosshair}
 .ln{fill:none;stroke:var(--ac);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1;stroke-dashoffset:1;animation:draw 1.6s cubic-bezier(.3,.6,.2,1) forwards}

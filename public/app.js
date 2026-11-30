@@ -414,7 +414,15 @@ function bindQuantEvents() {
 }
 
 function setProfitOrderRange(range,run=true){
-  const today=brToday(),from=range==='7'?addDays(today,-6):range==='30'?addDays(today,-29):today;
+  const today=brToday();
+  // 长区间（90 天以上）由 loadProfitOrders 自动切成 45 天一段逐段取再合并 ——
+  // 广告指标接口硬卡 90 天，订单接口则没有，所以「按年看」是能看的。
+  let from=today;
+  if(range==='7')from=addDays(today,-6);
+  else if(range==='30')from=addDays(today,-29);
+  else if(range==='90')from=addDays(today,-89);
+  else if(range==='year')from=addDays(today,-364);
+  else if(range==='ytd')from=today.slice(0,4)+'-01-01';
   $('#profitOrderFrom').value=from;$('#profitOrderTo').value=today;
   $('#profitOrderRange')?.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.range===range));
   if(run&&range!=='custom')loadProfitOrders();
@@ -467,7 +475,11 @@ function renderProfitOrders(data){
     +'<div class="profit-order-stat"><small>广告前利润率</small><b>'+(totals.margin==null?'—':Number(totals.margin).toFixed(2)+'%')+'</b><small class="sub">订单利润 ÷ 收入</small></div>';
   renderProfitProducts(data);
   if(!items.length){rows.innerHTML='<tr><td colspan="9" class="empty">所选日期范围内没有订单</td></tr>';return;}
-  rows.innerHTML=items.map(x=>{
+  // 长区间（近一年约上万单）不能把整张表一次性塞进 DOM：单行 HTML 近 1KB，
+  // 一万行 ≈ 十几 MB，浏览器会卡死十几秒甚至直接白屏。表格只渲染前 N 行，
+  // **汇总数字、系列卡片、PDF / Excel / CSV 导出用的都是全量数据**，一行不少。
+  const shown=items.length>PROFIT_ROW_LIMIT?items.slice(0,PROFIT_ROW_LIMIT):items;
+  rows.innerHTML=shown.map(x=>{
     const date=x.date?new Date(x.date).toLocaleString('zh-CN',{timeZone:'America/Sao_Paulo',hour12:false}):'—',
           complete=x.profit!==null,miss=(x.missing||[]).join('、'),dead=!!x.cancelled;
     // 前四列：平台原币（巴币）；成本与利润：人民币
@@ -499,7 +511,10 @@ function renderProfitOrders(data){
       +'<td class="'+(dead?'pending':(complete?cls:'pending'))+'"'+(profitT?' title="'+escHtml(profitT)+'"':'')+'>'
         +(dead?'<span class="po-badge off">已取消</span>':(complete?money(profit,'CNY'):'待核对'))
         +((!dead&&miss)?'<small title="'+escHtml(miss)+'">'+escHtml(miss)+'</small>':'')+'</td></tr>';
-  }).join('');
+  }).join('')
+    +(items.length>shown.length
+      ?'<tr class="po-more"><td colspan="9">为保证页面流畅，表格只列前 '+fmt(PROFIT_ROW_LIMIT)+' 行；另有 <b>'+fmt(items.length-shown.length)+'</b> 行未在页面显示 —— 合计、系列统计、PDF / Excel / CSV 导出均为<b>全量 '+fmt(items.length)+' 行</b>，一行不少。</td></tr>'
+      :'');
 }
 
 // 系列出单统计：按「型号」聚合（U3 / BW06 / HG04L…），同型号的不同颜色、不同变体合并成一张卡。

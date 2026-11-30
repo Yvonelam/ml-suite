@@ -1661,9 +1661,10 @@ app.get('/api/ml/profit/orders', async (req,res)=>{
   try{
     const u=await mlUser(),today=tzToday();let from=isDateStr(req.query.from)?String(req.query.from):today,to=isDateStr(req.query.to)?String(req.query.to):today;
     if(from>to){const t=from;from=to;to=t;}
-    // 90 天是硬上限：广告指标平台侧只能回溯 90 天，超过时后面算利润仍然会抛错。
-    // 在这里就挡掉，避免先抓完几万条订单再失败（原来会白跑几十秒然后 500）。
-    if (rejectTooWideRange(res, from, to, ADS_MAX_DAYS, '利润统计日期')) return;
+    // 90 天只是**广告指标**接口的限制，订单 / 利润本身没有这个限制。
+    // 以前这里按 90 天整天拦死，导致「按年看利润」根本点不出来；现在只兜底一年的极度请求，
+    // 超过 90 天时广告费在下面降级为「未计入净利润」，订单照常核算。
+    if (rejectTooWideRange(res, from, to, MAX_PROFIT_SPAN_DAYS, '利润统计日期')) return;
     const cacheKey=`ads-v2-total|${auth.currentUserId()}|${u.id}|${from}|${to}`,cached=profitOrderCache.get(cacheKey);
     const summaryOnly=req.query.summary==='1';
     const     toSummary=(data,cachedValue)=>({
@@ -1799,7 +1800,9 @@ app.get('/api/ml/profit/orders', async (req,res)=>{
     // Product Ads API: sum total campaign/ad-group spend for this selected period.
     let adStatus={available:false,error:'广告数据尚未读取',currency:mlSite(mlEffectiveSite(cfg.mlSite)||u.site_id||'MLB').currency,costLocal:null,costCny:null};
     try{
-      if(daysBetween(from,to)>ADS_MAX_DAYS-1) throw new Error(`广告指标最多查询 ${ADS_MAX_DAYS} 天；请缩短日期范围后重新计算`);
+      // 广告指标平台侧硬限制 90 天（实测 91 天即 400）。超过就别去撞，直接标记未计入 ——
+      // 这里在 try 内部，抛错只会落到下面的 catch 变成 adStatus.error，订单数字不受影响。
+      if(daysBetween(from,to)>ADS_MAX_DAYS-1) throw new Error(`广告指标最多只能查 ${ADS_MAX_DAYS} 天，本区间广告费未计入净利润（利润页看长区间会自动按 ${ADS_MAX_DAYS} 天以内分段取，那里是完整的）`);
       const siteCode=String(mlEffectiveSite(cfg.mlSite)||u.site_id||'MLB').toUpperCase(), adv=await mlAdvertiser(siteCode);
       const pageLimit=50;let totalCost=0,hasCost=false,totalGroups=0;
       for(let offset=0, total=Infinity;offset<total;offset+=pageLimit){
@@ -2193,6 +2196,10 @@ function daysBetween(a, b) {
    （探针 probe-api-fuzz.js 实测：该请求 25 秒仍无响应）。
    正常使用最长看季度，180 天足够宽松。 */
 const MAX_ORDER_SPAN_DAYS = 180;
+/* 利润统计的上限单独放开到一年：订单 / 运费 / 税费这些接口本身没有 90 天限制，
+   只有**广告指标**接口硬卡 90 天。所以长区间不再整体报错，而是订单照算、广告费降级为
+   「未计入净利润」（前端还会把长区间自动切成 45 天一段逐段查，避免隧道超时）。 */
+const MAX_PROFIT_SPAN_DAYS = 400;
 function rejectTooWideRange(res, from, to, maxDays, label) {
   const span = daysBetween(from, to) + 1;
   if (span > maxDays) {
