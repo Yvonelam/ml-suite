@@ -49,7 +49,7 @@ function login() {
   const base = 'report-' + FROM + '_' + TO;
   const dir = require('./cdp-tmp').profileDir('ml-rpt-');
   const child = spawn(browser, ['--headless=new', '--remote-debugging-port=' + DBG, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--no-proxy-server', '--hide-scrollbars', '--mute-audio', '--window-size=1440,1200', '--user-data-dir=' + dir, 'about:blank'], { stdio: 'ignore' });
-  let ws = null, id = 0; const pending = new Map();
+  let ws = null, id = 0, CK = ''; const pending = new Map();
   // 60 秒不够：Excel/PDF 导出时页面要 stringify 几千行订单再转 base64，长区间会超
   const send = (m, p = {}) => { const n = ++id; ws.send(JSON.stringify({ id: n, method: m, params: p })); return new Promise((res, rej) => { pending.set(n, { res, rej }); setTimeout(() => { if (pending.has(n)) { pending.delete(n); rej(new Error(m + ' timeout')); } }, 180000); }); };
   // 页面里抛异常时 Runtime.evaluate 只回一个没有 value 的 result，光看 undefined 完全查不出原因
@@ -77,6 +77,15 @@ function login() {
     return r.result ? r.result.value : undefined;
   };
   const waitJson = async url => new Promise((res, rej) => { http.get(url, r => { let d = ''; r.on('data', c => d += c); r.on('end', () => { try { res(JSON.parse(d)); } catch (e) { rej(e); } }); }).on('error', rej); });
+  // 直接用登录 cookie 打后端接口（xlsx / pdf 生成），不经过浏览器
+  const postApi = (path, body, timeoutMs = 300000) => new Promise((res, rej) => {
+    const buf = Buffer.from(JSON.stringify(body));
+    const r = http.request({ host: '127.0.0.1', port: API, path, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': buf.length, Cookie: 'ml_session=' + CK } },
+      s => { const ch = []; s.on('data', c => ch.push(c)); s.on('end', () => res({ status: s.statusCode, buf: Buffer.concat(ch) })); });
+    r.on('error', rej);
+    r.setTimeout(timeoutMs, () => { r.destroy(); rej(new Error(path + ' 超时 ' + Math.round(timeoutMs / 1000) + ' 秒')); });
+    r.write(buf); r.end();
+  });
 
   try {
     let t = null;
@@ -87,7 +96,7 @@ function login() {
     ws.addEventListener('message', e => { let m; try { m = JSON.parse(e.data); } catch (x) { return; } if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); } });
     await send('Runtime.enable'); await send('Page.enable'); await send('Network.enable');
     try { await send('Inspector.enable'); } catch (e) { }
-    const ck = await login();
+    const ck = await login(); CK = ck;
     await send('Network.setCookie', { name: 'ml_session', value: ck, url: HOST + '/', path: '/' });
     await send('Page.navigate', { url: HOST + '/index.html#profit' });
     for (let i = 0; i < 60; i++) { await sleep(300); if (await ev('document.title||""')) break; }
@@ -215,43 +224,57 @@ function login() {
       else console.log('\n✅ 分段合并 = 一次性查询（数字完全一致）');
     }
 
+    /* ---- 导出四份文件 ----
+       不用「点按钮再截 Blob」那套了：几千行订单时 headless Chrome 点一下按钮会卡住
+       （Runtime.evaluate 180 秒不返回，2026-11-30 实测两次），而且截 Blob 还要再 base64 一趟。
+       改成：页面里只负责**生成文本**（JSON / 报告 HTML / CSV 表格），
+       xlsx 与 pdf 由 Node 直接 POST 给后端 —— 走的还是那几个真实接口，文件也一样。 */
     console.log('\n--- 导出四份文件 ---');
-    await ev("(function(){window.__files=[];var old=URL.createObjectURL;URL.createObjectURL=function(b){window.__files.push(b);return old.call(URL,b)};})()");
-    const grab = async (btnId, ext, label) => {
-      const before = await ev('(window.__files||[]).length') || 0;
-      console.log('  ⏳ ' + label + ' 生成中…（长区间要十几秒到一分钟）');
-      await ev("(function(){document.getElementById('" + btnId + "').click();})()");
-      let out = null, slow = 0, warned = false;
-      for (let i = 0; i < 400; i++) {
-        const n = await evSoft('(window.__files||[]).length', 5000);
-        if (n === undefined) {
-          // 页面主线程没响应（大文件 stringify / 渲染进程忙）。不直接判死，继续等并报出来
-          slow++;
-          if (!warned && slow >= 6) { warned = true; console.log('  ⚠ 页面主线程已 ' + (slow * 5) + ' 秒无响应，继续等待…'); }
-          if (slow > 120) { console.log('  ❌ ' + label + '：页面 10 分钟无响应，放弃'); break; }
-          continue;
-        }
-        slow = 0;
-        if (n > before) {
-          // 用 FileReader 转 dataURL：几千行的 xlsx 用 JS 逐字节拼 btoa 会卡到超时
-          out = await ev("(async function(){var b=window.__files[window.__files.length-1];var s=await new Promise(function(r){var f=new FileReader();f.onload=function(){r(f.result)};f.readAsDataURL(b)});return {size:b.size,b64:String(s).split(',')[1]||''}})()");
-          break;
-        }
-        await sleep(500);
-      }
-      if (!out) { console.log('  ❌ ' + label + ' 没产出'); return null; }
-      const buf = Buffer.from(out.b64, 'base64');
+    const writeOut = (ext, buf) => {
       const f = path.join(outDir, base + '.' + ext);
       fs.writeFileSync(f, buf);
-      console.log('  📄 ' + f + '（' + Math.round(out.size / 1024) + ' KB）');
+      console.log('  📄 ' + f + '（' + Math.round(buf.length / 1024) + ' KB）');
       return f;
     };
-    // 四份逐个导；某一份把页面搞卡了就记下来继续下一份，不要一个失败全废
     let exportFail = 0;
-    for (const [btn, ext, label] of [['profitExportXlsx', 'xlsx', 'Excel'], ['profitExportPdf', 'pdf', 'PDF'], ['profitExportReport', 'html', 'HTML'], ['profitExportCsv', 'csv', 'CSV']]) {
-      try { if (!(await grab(btn, ext, label))) exportFail++; }
-      catch (e) { exportFail++; console.log('  ❌ ' + label + ' 导出中断：' + e.message); }
+    const fail = (label, e) => { exportFail++; console.log('  ❌ ' + label + '：' + (e && e.message ? e.message : e)); };
+
+    // 1) 页面数据（xlsx 用）
+    const t0 = Date.now();
+    const raw = await evSoft('JSON.stringify(lastProfitOrderData)', 120000);
+    if (!raw) fail('取页面数据', 'JSON.stringify 失败或超时');
+    else {
+      console.log('  页面数据 ' + (raw.length / 1048576).toFixed(2) + ' MB（' + (Date.now() - t0) + 'ms）');
+      try {
+        const r = await postApi('/api/ml/profit/report.xlsx', { data: JSON.parse(raw), name: base + '.xlsx' });
+        if (r.status !== 200) throw new Error('HTTP ' + r.status + ' ' + r.buf.toString('utf8').slice(0, 160));
+        if (r.buf.slice(0, 2).toString('hex') !== '504b') throw new Error('不是 zip（504b）');
+        writeOut('xlsx', r.buf);
+      } catch (e) { fail('Excel', e); }
     }
+
+    // 2) 报告 HTML（与按钮同函数；PDF 用截断版，和页面上「下载 PDF」完全一致）
+    const fullHtml = await evSoft('buildProfitReportHTML(lastProfitOrderData)', 120000);
+    if (fullHtml) { writeOut('html', Buffer.from(fullHtml, 'utf8')); }
+    else fail('HTML 报告', '生成超时');
+    const pdfHtml = await evSoft("buildProfitReportHTML(lastProfitOrderData,{orderLimit:(typeof PDF_ORDER_LIMIT!=='undefined'?PDF_ORDER_LIMIT:600)})", 120000);
+    if (pdfHtml) {
+      try {
+        const r = await postApi('/api/ml/profit/report.pdf', { html: pdfHtml, name: base + '.pdf' }, 360000);
+        if (r.status !== 200) throw new Error('HTTP ' + r.status + ' ' + r.buf.toString('utf8').slice(0, 160));
+        if (r.buf.slice(0, 5).toString() !== '%PDF-') throw new Error('不是 PDF 头');
+        writeOut('pdf', r.buf);
+      } catch (e) { fail('PDF', e); }
+    } else fail('PDF 报告 HTML', '生成超时');
+
+    // 3) CSV：拦住 downloadCSV 拿到「表头 + 行」，自己拼成文件（不碰 Blob）
+    const csvJson = await evSoft("(function(){var o=null,_f=window.downloadCSV;window.downloadCSV=function(n,h,r){o={n:n,h:h,r:r}};try{exportProfitProductsCSV()}finally{if(_f)window.downloadCSV=_f}return o?JSON.stringify({n:o.n,h:o.h,r:o.r}):''})()", 60000);
+    if (csvJson) {
+      const o = JSON.parse(csvJson);
+      const csv = '\uFEFF' + [o.h.join(','), ...o.r.map(r => r.join(','))].join('\n');
+      writeOut('csv', Buffer.from(csv, 'utf8'));
+    } else fail('CSV', '取不到表格数据');
+
     if (exportFail) { console.log('\n⚠ 有 ' + exportFail + ' 份没导出成功'); process.exitCode = 1; }
   } catch (e) {
     console.error('❌ ' + e.message);
