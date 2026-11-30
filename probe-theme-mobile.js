@@ -94,6 +94,7 @@ const ok = (c, label, extra) => { if (c) { pass++; console.log('  ✓ ' + label)
     ok(!!themeItem && /美术风格/.test(themeItem.text), '文案是「美术风格」', themeItem && themeItem.text);
     const order = (menu.items || []).map(x => x.id);
     ok(order.indexOf('accountTheme') > -1 && order.indexOf('accountTheme') < order.indexOf('accountLogout'), '排在「退出账户」之前', order);
+    await send('Page.captureScreenshot', { format: 'png' }).then(async s => { fs.writeFileSync(path.join(outDir, 'theme-mobile-account.png'), Buffer.from(s.data, 'base64')); console.log('  📷 ' + path.join(outDir, 'theme-mobile-account.png')); });
 
     console.log('\n— 2. 点它 → 风格面板弹出并贴边 —');
     await ev("document.getElementById('accountTheme').click()");
