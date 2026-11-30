@@ -98,6 +98,10 @@ function login() {
     try { await send('Inspector.enable'); } catch (e) { }
     const ck = await login(); CK = ck;
     await send('Network.setCookie', { name: 'ml_session', value: ck, url: HOST + '/', path: '/' });
+    /* 设完 cookie 就把 Network 域关掉：开着的话 Chrome 会把每个请求（含 7MB 的 POST body）
+       整份抄一份通过 CDP 发过来，实测会让页面侧 fetch 卡住不返回（2026-11-30）。
+       cookie 已经落到浏览器里，关掉不影响后续请求。 */
+    try { await send('Network.disable'); } catch (e) { }
     await send('Page.navigate', { url: HOST + '/index.html#profit' });
     for (let i = 0; i < 60; i++) { await sleep(300); if (await ev('document.title||""')) break; }
     await ev("(function(){var s=document.getElementById('splash');if(s)s.style.setProperty('display','none','important');})()");
