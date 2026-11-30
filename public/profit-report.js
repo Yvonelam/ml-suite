@@ -256,8 +256,8 @@ function buildProfitReportHTML(d, opt) {
   ${kpi('售出件数', rptNum(T.units), '有效 ' + rptNum(T.validUnits) + ' 件' + (T.cancelledUnits ? ' · 取消 ' + rptNum(T.cancelledUnits) + ' 件' : ''))}
   ${kpi('收入（折¥）', rptYuan(products.reduce((s, p) => s + (p.revenueCny || 0), 0)), '不含取消单', 'pos')}
   ${kpi('订单利润（折¥）', rptYuan(T.profitCny), '有效 ' + rptNum(T.profitUnits) + ' 件计入', Number(T.profitCny) < 0 ? 'neg' : 'pos')}
-  ${kpi('广告费（折¥）', ads.available ? rptYuan(ads.costCny) : '待核对', ads.available ? escHtml(ads.currency || '') + ' ' + rptNum(ads.costLocal, 2) : escHtml(ads.error || '广告数据不可用'))}
-  ${kpi('净利润（折¥）', ads.available ? rptYuan(T.profitAfterAdsCny) : '—', '订单利润 − 广告费', Number(T.profitAfterAdsCny) < 0 ? 'neg' : 'pos')}
+  ${kpi('广告费（折¥）', ads.available ? rptYuan(ads.costCny) : '待核对', ads.available ? escHtml(ads.currency || '') + ' ' + rptNum(ads.costLocal, 2) + (ads.partial ? '（仅覆盖 ' + escHtml(ads.covers ? ads.covers.from + '~' + ads.covers.to : '部分区间') + '）' : '') : escHtml(ads.error || '广告数据不可用'))}
+  ${kpi('净利润（折¥）', ads.available ? rptYuan(T.profitAfterAdsCny) : '—', ads.partial ? '订单利润 − 已覆盖区间广告费（偏乐观）' : '订单利润 − 广告费', Number(T.profitAfterAdsCny) < 0 ? 'neg' : 'pos')}
   ${kpi('利润率', rptPct(T.margin), '订单利润 ÷ 收入')}
 </div>
 
@@ -308,7 +308,7 @@ ${orderCut > 0 ? `<div class="cut">另 ${rptNum(orderCut)} 行未印在本文件
   <b>口径说明</b><br>
   0. <b>按系列（型号）合并</b>：同一个型号的不同颜色 / 变体在美客多是各自独立的 Listing，报告按标题里识别出的型号（U3 / BW06 / HG04L…）把它们的订单与利润合并成一条；逐单明细第二列给出系列名，第三列仍是 Listing ID，需要拆开看时按 Listing ID 筛。<br>
   1. 件数口径：表内「有效件数」只算未取消的行，「取消件」单列；两者相加才等于美客多后台「已售出」件数（KPI 里那个数），所以表内合计天然小于后台 —— 不是丢单。取消单不计入收入与利润，逐单明细里整行置灰划掉。<br>
-  2. 系列利润 = 收入 − 平台佣金 − 尾程运费 − 税费 − 产品成本 − 头程；<b>广告费不分摊到系列</b>，只从整体净利润里扣一次。<br>
+  2. 系列利润 = 收入 − 平台佣金 − 尾程运费 − 税费 − 产品成本 − 头程；<b>广告费不分摊到系列</b>，只从整体净利润里扣一次。${ads.partial ? '本区间广告费<b>只覆盖 ' + escHtml(ads.covers ? ads.covers.from + '~' + ads.covers.to : '部分区间') + '</b>（平台只保留近 90 天指标），更早的订单利润没扣广告费，净利润偏乐观。' : ''}<br>
   3. 税费：平台返回 <code>order.taxes.amount</code> 有数字就用平台值；巴西站平台不代扣，按订单收入 × ${rptNum((d.taxRate || 0) * 100, 1)}% 估算，因此是<b>估算值</b>。<br>
   4. 汇率：中国银行牌价，${Object.keys(fx).length ? '参与折算的币种见下表' : '本次区间无可用牌价，相关金额显示为待核对'}。同一行里原币列与人民币列<b>不能直接相减</b>。<br>
   5. 标「待核对」的行表示缺成本、缺运费或暂无牌价，未计入合计。<br>

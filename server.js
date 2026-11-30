@@ -1911,7 +1911,14 @@ app.get('/api/ml/profit/orders', async (req,res)=>{
         cancelledRevenueCny:r2(deadLines.reduce((s,x)=>s+(x.revenueCny||0),0)),
         profitCny:r2(totalProfitCny),profitAfterAdsCny:adStatus.available?r2(totalProfitCny-(adStatus.costCny||0)):null,margin:totalRevenueCny?Math.round(totalProfitCny/totalRevenueCny*10000)/100:null},
       updatedAt:Date.now()};
-    profitOrderCache.set(cacheKey,{at:Date.now(),data});res.json(summaryOnly?toSummary(data,false):data);
+    /* 缓存只有 30 秒寿命，但一份就是几百上千条订单（几十 MB 级的内存对象）。
+       按年看时前端会一次塞进十来个分段，不设上限内存会一直往上涨 —— 超过 8 份丢最旧的。 */
+    profitOrderCache.set(cacheKey,{at:Date.now(),data});
+    if(profitOrderCache.size>8){
+      const old=[...profitOrderCache.entries()].sort((a,b)=>(a[1].at||0)-(b[1].at||0));
+      for(const [k] of old.slice(0,profitOrderCache.size-8))profitOrderCache.delete(k);
+    }
+    res.json(summaryOnly?toSummary(data,false):data);
   }catch(e){sendMlError(res,e);}
 });
 

@@ -432,6 +432,9 @@ function setProfitOrderRange(range,run=true){
 //   成本与头程 / 订单利润        → 人民币，因为成本是按人民币采购价填的，利润也想直接看赚了多少人民币
 // 两者不能直接相减（币种不同），所以每格都挂了 title：鼠标一停就能看到另一币种的数值。
 let lastProfitOrderData = null;
+// 订单表一次最多渲染多少行：近一年上万单，一行 HTML 近 1KB，全塞进 DOM 会卡死十几秒。
+// 只影响「页面显示」，汇总 / 系列卡片 / 各种导出都用全量数据。
+const PROFIT_ROW_LIMIT = 2000;
 
 // 平台原币的展示名（巴西站 BRL → 巴币）
 function profitLocalCode() {
@@ -463,6 +466,14 @@ function renderProfitOrders(data){
   const profitSumLocal = items.filter(x=>!x.cancelled&&x.profit!==null).reduce((s,x)=>s+(Number(x.profit)||0),0);
   const deadOrders=Number(totals.cancelledOrders||0),deadUnits=Number(totals.cancelledUnits||0);
   summary.hidden=false;
+  // 广告费在长区间里可能「只覆盖最近一段」：平台只保留近 90 天指标。
+  // 这时候不能装作拿到了全年 —— 数字照给，但必须把覆盖范围写在下面。
+  const adsSub = ads.available
+    ? ('折合 '+money(ads.costCny,'CNY')
+        +(ads.fxCnyPer100?' · 中行牌价 '+Number(ads.fxCnyPer100).toFixed(2)+'/100 '+escHtml(ads.currency):'')
+        +(ads.fxPublishedAt?' · '+escHtml(ads.fxPublishedAt):'')
+        +(ads.partial?' · '+escHtml(ads.error||'部分区间未覆盖'):''))
+    : escHtml(ads.error||'广告数据暂不可用');
   // 「单数 / 件数」必须跟美客多后台对得上 —— 后台用的是**含取消单**口径，
   // 所以这里主数字给全量，副标题拆出有效 / 取消，不再只报「有效订单」让你没法核对。
   summary.innerHTML=
@@ -470,8 +481,8 @@ function renderProfitOrders(data){
     +'<div class="profit-order-stat"><small>售出件数</small><b>'+fmt(totals.units||0)+'</b><small class="sub">有效 '+fmt(totals.validUnits||0)+' 件'+(deadUnits?(' · 取消 '+fmt(deadUnits)+' 件'):'')+'</small></div>'
     +'<div class="profit-order-stat"><small>可算商品行</small><b>'+fmt(totals.matched||0)+' / '+fmt(totals.validLines||0)+'</b><small class="sub">'+((totals.unmatched||0)?('待核对 '+fmt(totals.unmatched)+' 行'):'全部核算完成')+'</small></div>'
     +'<div class="profit-order-stat" title="折合 '+money(profitSumLocal,lcur)+'"><small>订单利润合计（人民币）</small><b class="'+(profitSum<0?'negative':'')+'">'+money(profitSum,'CNY')+'</b><small class="sub">有效 '+fmt(totals.profitUnits||0)+' 件计入</small></div>'
-    +'<div class="profit-order-stat"><small>当前期间广告总额（'+escHtml(ads.currency||lcur)+'）</small><b class="'+(!ads.available?'pending':'')+'">'+(ads.available?money(ads.costLocal,ads.currency||lcur):'待读取')+'</b><small class="sub">'+(ads.available?'折合 '+money(ads.costCny,'CNY')+(ads.fxCnyPer100?' · 中行牌价 '+Number(ads.fxCnyPer100).toFixed(2)+'/100 '+escHtml(ads.currency):'')+(ads.fxPublishedAt?' · '+escHtml(ads.fxPublishedAt):''):escHtml(ads.error||'广告数据暂不可用'))+'</small></div>'
-    +'<div class="profit-order-stat"><small>扣除广告费后净利润（人民币）</small><b class="'+(afterAds!==null&&afterAds!==undefined&&Number(afterAds)<0?'negative':'')+'">'+(ads.available?money(afterAds,'CNY'):'—')+'</b><small class="sub">订单利润减去当前期间广告总额</small></div>'
+    +'<div class="profit-order-stat"><small>当前期间广告总额（'+escHtml(ads.currency||lcur)+(ads.partial?' · 仅部分区间':'')+'）</small><b class="'+(!ads.available||ads.partial?'pending':'')+'">'+(ads.available?money(ads.costLocal,ads.currency||lcur):'待读取')+'</b><small class="sub">'+adsSub+'</small></div>'
+    +'<div class="profit-order-stat"><small>扣除广告费后净利润（人民币）</small><b class="'+(afterAds!==null&&afterAds!==undefined&&Number(afterAds)<0?'negative':'')+'">'+(ads.available?money(afterAds,'CNY'):'—')+'</b><small class="sub">订单利润减去'+(ads.partial?'<b>已覆盖区间</b>':'当前期间')+'广告总额'+(ads.partial?'（更早区间未扣广告费，净利润偏高）':'')+'</small></div>'
     +'<div class="profit-order-stat"><small>广告前利润率</small><b>'+(totals.margin==null?'—':Number(totals.margin).toFixed(2)+'%')+'</b><small class="sub">订单利润 ÷ 收入</small></div>';
   renderProfitProducts(data);
   if(!items.length){rows.innerHTML='<tr><td colspan="9" class="empty">所选日期范围内没有订单</td></tr>';return;}
@@ -569,7 +580,8 @@ async function loadProfitOrders(refresh=false){
   if(applyBtn)applyBtn.disabled=true;
   try{
     let d;
-    // 超过 90 天走「分段 + 合并」：广告接口硬限制 90 天，超了整页会 400
+    // 超过 90 天走「分段 + 合并」：广告指标接口硬限制 90 天（且平台只保留近 90 天数据），
+    // 一条请求既拿不全广告、又会超过隧道 100 秒上限
     if(daysSpan(from,to)>ADS_LIMIT_DAYS)d=await loadProfitOrdersChunked(from,to,refresh,status);
     else{status.textContent='正在读取订单并匹配 Listing 成本…';d=await mlGet('/api/ml/profit/orders?from='+encodeURIComponent(from)+'&to='+encodeURIComponent(to)+(refresh?'&refresh=1':''));}
     renderProfitOrders(d);
@@ -580,7 +592,11 @@ async function loadProfitOrders(refresh=false){
       +' · 有效 '+fmt(T.orders||0)+' 单 / '+fmt(T.validUnits||0)+' 件'
       +((T.cancelledOrders)?' · 取消/退款 '+fmt(T.cancelledOrders)+' 单（'+fmt(T.cancelledUnits||0)+' 件，已列在表里并置灰，不计利润）':'')
       +' · 共售出 '+fmt(T.units||0)+' 件'
-      +(d.ads?.available?' · 已读取当前期间广告总额 '+money(d.ads.costLocal,d.ads.currency||'BRL')+'（折合 '+money(d.ads.costCny,'CNY')+'）': ' · 广告费未计入净利润：'+(d.ads?.error||'广告数据读取失败'))
+      +(d.ads?.available
+        ?(d.ads.partial
+          ?' · 广告费只覆盖 '+(d.ads.covers?d.ads.covers.from+' 至 '+d.ads.covers.to:'部分区间')+'（折合 '+money(d.ads.costCny,'CNY')+'），更早区间平台不留指标、未计入净利润'
+          :' · 已读取当前期间广告总额 '+money(d.ads.costLocal,d.ads.currency||'BRL')+'（折合 '+money(d.ads.costCny,'CNY')+'）')
+        : ' · 广告费未计入净利润：'+(d.ads?.error||'广告数据读取失败'))
       +' · 已计算 '+fmt(T.matched||0)+' / '+fmt(T.validLines||0)+' 行'
       +((T.unmatched||0)?' · '+fmt(T.unmatched)+' 行待核对，请查看各行原因':'')
       +(d.chunked?' · 已按 '+d.chunked+' 段合并':'')
@@ -597,7 +613,11 @@ async function loadProfitOrders(refresh=false){
    分段还有个附带好处：公网走 Cloudflare 隧道单条请求约 100 秒会被断，
    每段只要几十秒，既能过隧道，进度也能实时显示（否则全年一条请求必然超时）。 */
 const ADS_LIMIT_DAYS = 90;      // 与后端 ADS_MAX_DAYS 一致
-const PROFIT_CHUNK_DAYS = 45;   // 每段最多 45 天：单段约 30~40 秒，远低于隧道 100 秒上限
+/* 每段最多 30 天：实测 30 天约 35~40 秒，90 天要 70 秒以上，而公网隧道单条请求约 100 秒就被断。
+   宁可多切几段（一年 12 段、约 7~8 分钟），也不能让某一段被掐掉 —— 一段失败整次查询就白跑。 */
+const PROFIT_CHUNK_DAYS = 30;
+// 单段失败（隧道抖动 / 429）重试一次，别让 8 分钟的结果毁在一个瞬时错误上
+const PROFIT_CHUNK_RETRY = 1;
 
 function daysSpan(from,to){
   const a=new Date(from+'T12:00:00Z'),b=new Date(to+'T12:00:00Z');
@@ -647,13 +667,28 @@ function mergeProfitData(parts,from,to){
   const T={};for(const k of ['allOrders','orders','cancelledOrders','ordersWithMultiItem','lines','validLines','matched','unmatched','units','validUnits','cancelledUnits','profitUnits','cancelledRevenueCny','profitCny'])
     T[k]=r2v(good.reduce((s,p)=>s+(Number((p.totals||{})[k])||0),0));
   T.cancelledRevenueCny=r2v(T.cancelledRevenueCny);
-  // 广告：各段相加（每段都 ≤90 天，单段合法）；只要有一段没取到就整体标为不可用，别给出半个数
+  // 广告：单段都 ≤90 天，所以每段都是合法请求。但平台**只保留近 90 天**的指标
+  //（实测：2026-09-01 能取，2026-08-01 返回 bad_request），所以「近一年」里老的那几段必然取不到。
+  // 这种「部分覆盖」必须如实标出来，否则净利润会悄悄偏大（只扣了最近三个月的广告费却当成全年）。
+  const chunks=profitChunks(from,to);
   const adsList=good.map(p=>p.ads||{});
-  const adsOk=adsList.every(a=>a.available);
-  const ads={available:adsOk,currency:last.ads?.currency||'BRL',
+  const okIdx=[],missIdx=[];
+  // 用 parts（与 chunks 一一对应）算覆盖范围，别用 good —— 万一某段返回 ok:false，索引会错位
+  parts.forEach((p,i)=>{((p&&p.ok&&p.ads&&p.ads.available)?okIdx:missIdx).push(i);});
+  const adsAvailable=okIdx.length>0,adsPartial=adsAvailable&&missIdx.length>0;
+  const coverFrom=adsAvailable?chunks[okIdx[0]].from:null;
+  const coverTo=adsAvailable?chunks[okIdx[okIdx.length-1]].to:null;
+  const ads={
+    available:adsAvailable,partial:adsPartial,
+    currency:last.ads?.currency||'BRL',
     costLocal:r2v(adsList.reduce((s,a)=>s+(Number(a.costLocal)||0),0)),
     costCny:r2v(adsList.reduce((s,a)=>s+(Number(a.costCny)||0),0)),
-    fxPublishedAt:last.ads?.fxPublishedAt||'',error:adsOk?'':(adsList.find(a=>!a.available)?.error||'部分分段广告读取失败')};
+    fxPublishedAt:last.ads?.fxPublishedAt||'',
+    covers:adsAvailable?{from:coverFrom,to:coverTo}:null,
+    error:!adsAvailable
+      ?(adsList.find(a=>a.error)?.error||'部分分段广告读取失败')
+      :(adsPartial?('广告指标平台只保留近 90 天，本区间只有 '+coverFrom+' 至 '+coverTo+' 能取到，更早的 '+(missIdx.length)+' 段未计入'):''),
+  };
   T.profitAfterAdsCny=ads.available?r2v(T.profitCny-ads.costCny):null;
   const revCny=series.reduce((s,x)=>s+(Number(x.revenueCny)||0),0);
   T.margin=revCny?Math.round(T.profitCny/revCny*10000)/100:null;
@@ -669,12 +704,22 @@ function mergeProfitData(parts,from,to){
 }
 async function loadProfitOrdersChunked(from,to,refresh,status){
   const chunks=profitChunks(from,to),parts=[];
+  const t0=Date.now();
   for(let i=0;i<chunks.length;i++){
     const c=chunks[i];
-    status.textContent='区间 '+from+' 至 '+to+' 超过 90 天，按 '+chunks.length+' 段读取（第 '+(i+1)+'/'+chunks.length+' 段：'+c.from+' ~ '+c.to+'）…';
-    try{
-      parts.push(await mlGet('/api/ml/profit/orders?from='+encodeURIComponent(c.from)+'&to='+encodeURIComponent(c.to)+(refresh?'&refresh=1':'')));
-    }catch(e){throw new Error('第 '+(i+1)+' 段（'+c.from+' ~ '+c.to+'）读取失败：'+(e.message||e));}
+    const head='区间 '+from+' 至 '+to+' 超过 '+ADS_LIMIT_DAYS+' 天，按 '+chunks.length+' 段读取（第 '+(i+1)+'/'+chunks.length+' 段：'+c.from+' ~ '+c.to+'）';
+    let lastErr=null;
+    for(let attempt=0;attempt<=PROFIT_CHUNK_RETRY;attempt++){
+      status.textContent=head+(attempt?(' · 重试第 '+attempt+' 次…'):'…')+(i?(' · 已用 '+Math.round((Date.now()-t0)/1000)+' 秒'):'');
+      try{
+        parts.push(await mlGet('/api/ml/profit/orders?from='+encodeURIComponent(c.from)+'&to='+encodeURIComponent(c.to)+(refresh?'&refresh=1':'')));
+        lastErr=null;break;
+      }catch(e){
+        lastErr=e;
+        if(attempt<PROFIT_CHUNK_RETRY)await new Promise(r=>setTimeout(r,1500));
+      }
+    }
+    if(lastErr)throw new Error('第 '+(i+1)+' 段（'+c.from+' ~ '+c.to+'）读取失败：'+(lastErr.message||lastErr));
   }
   return mergeProfitData(parts,from,to);
 }

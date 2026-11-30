@@ -84,14 +84,27 @@ function login() {
     console.log('区间 ' + FROM + ' ~ ' + TO + '：正在拉订单并算利润…');
     // 页面进来会自己先加载一次「当天」。那一次请求可能比我们的晚回来，把区间覆盖回今天，
     // 所以设完日期要**反复确认 lastProfitOrderData.range 真的变成目标区间**，不成就再点一次。
+    // 超过 90 天的区间页面会自己切成 45 天一段逐段取（广告指标硬卡 90 天），耗时会成倍增加：
+    // 实测约 1.2 秒/天，所以等待上限按区间长度算，别用固定 45 秒把长区间判成失败。
+    const spanDays = Math.round((new Date(TO + 'T12:00:00Z') - new Date(FROM + 'T12:00:00Z')) / 86400000) + 1;
+    const waitSec = Math.min(1500, 90 + Math.round(spanDays * 1.6));
+    if (spanDays > 90) console.log('（跨度 ' + spanDays + ' 天，页面会自动分段查询，最长等 ' + waitSec + ' 秒）');
     let ready = false;
-    for (let attempt = 0; attempt < 6 && !ready; attempt++) {
-      await ev("(function(){var f=document.getElementById('profitOrderFrom'),t=document.getElementById('profitOrderTo'),b=document.getElementById('profitOrderApply');" +
-        "f.value=" + JSON.stringify(FROM) + ";t.value=" + JSON.stringify(TO) + ";b.click();})()");
-      for (let i = 0; i < 45; i++) {
+    for (let attempt = 0; attempt < 2 && !ready; attempt++) {
+      if (attempt === 0) {
+        await ev("(function(){var f=document.getElementById('profitOrderFrom'),t=document.getElementById('profitOrderTo'),b=document.getElementById('profitOrderApply');" +
+          "f.value=" + JSON.stringify(FROM) + ";t.value=" + JSON.stringify(TO) + ";b.click();})()");
+      }
+      let lastLog = 0;
+      for (let i = 0; i < waitSec; i++) {
         const st = await ev("(function(){var d=(typeof lastProfitOrderData!=='undefined'?lastProfitOrderData:null);if(!d||!d.range||!d.range.from)return '';return d.range.from+'|'+d.range.to+'|'+((d.series||[]).length)})()") || '';
         const parts = st.split('|');
         if (parts[0] === FROM && parts[1] === TO && Number(parts[2]) > 0) { ready = true; break; }
+        if (i - lastLog >= 15) {
+          lastLog = i;
+          const prog = await ev("(function(){var e=document.getElementById('profitOrderStatus');return e?e.textContent:''})()") || '';
+          console.log('  … ' + i + 's ' + String(prog).slice(0, 120));
+        }
         await sleep(1000);
       }
     }
@@ -116,7 +129,8 @@ function login() {
       '  sumSeriesUnits:s(S,"units"), sumSeriesCancelled:s(S,"cancelledUnits"), sumSeriesOrders:s(S,"orders"),',
       '  sumSeriesProfit:Math.round(s(S,"profitCny")*100)/100,',
       '  sumProdUnits:s(P,"units"), sumProdCancelled:s(P,"cancelledUnits"), sumProdProfit:Math.round(s(P,"profitCny")*100)/100,',
-      '  cards:cardEls.length, cardUnits:cardUnits',
+      '  cards:cardEls.length, cardUnits:cardUnits,',
+      '  chunked:d.chunked||0, ads:d.ads||{},',
       ' });',
       '})()',
     ].join('\n');
@@ -142,7 +156,29 @@ function login() {
     if (Math.abs(d.sumSeriesProfit - Number(T.profitCny)) > 0.05) bad.push('系列利润 ' + d.sumSeriesProfit + ' ≠ 合计 ' + T.profitCny);
     if (d.cardUnits !== d.sumSeriesUnits) bad.push('卡片件数 ' + d.cardUnits + ' ≠ 系列件数 ' + d.sumSeriesUnits);
     if (d.sumProdUnits !== d.sumSeriesUnits) bad.push('Listing 件数 ' + d.sumProdUnits + ' ≠ 系列件数 ' + d.sumSeriesUnits);
+    console.log(d.chunked ? '分段合并        ' + d.chunked + ' 段' : '分段合并        未分段（≤90 天一次取完）');
+    const A = d.ads || {};
+    console.log('广告费          ' + (A.available
+      ? (A.partial ? '⚠ 仅覆盖 ' + (A.covers ? A.covers.from + '~' + A.covers.to : '部分区间') : '✓ 全区间')
+        + ' · ' + A.costLocal + ' ' + (A.currency || '') + '（折合 ¥' + A.costCny + '）'
+      : '✗ 未计入：' + (A.error || '')));
     console.log(bad.length ? '\n❌ 对账失败：\n  ' + bad.join('\n  ') : '\n✅ 对账通过：有效件+取消件 = 后台件数，系列 = Listing，卡片 = 系列');
+
+    // 分段合并的正确性：同一区间**一次性查**（后端已放开到 400 天，只是广告费会降级）
+    // 和「分 N 段查完再合并」的总数必须一致。这一步会再跑一遍全区间，耗时约翻倍，默认关闭。
+    if (spanDays > 90 && process.env.VERIFY_MERGE === '1') {
+      console.log('\n--- 用「一次性查询」复核分段合并（约再跑一遍全区间）---');
+      const one = await ev("(async function(){var d=await mlGet('/api/ml/profit/orders?from=" + FROM + "&to=" + TO + "&refresh=1');" +
+        "return JSON.stringify({t:d.totals,lines:(d.orders||[]).length,apiTotal:d.apiTotal,pulled:d.pulled,ads:d.ads})})()");
+      if (!one) throw new Error('一次性查询没返回，看上面的页面求值报错');
+      const o = JSON.parse(one), oT = o.t || {};
+      const pairs = [['有效订单', T.orders, oT.orders], ['有效件数', T.validUnits, oT.validUnits], ['取消件数', T.cancelledUnits, oT.cancelledUnits], ['售出件数', T.units, oT.units], ['利润合计', T.profitCny, oT.profitCny], ['平台单数', d.apiTotal, o.apiTotal]];
+      const diff = pairs.filter(p => Math.abs(Number(p[1]) - Number(p[2])) > 0.05);
+      pairs.forEach(p => console.log('  ' + p[0].padEnd(8) + ' 分段 ' + p[1] + ' / 一次 ' + p[2] + (Math.abs(Number(p[1]) - Number(p[2])) > 0.05 ? '  ✗' : '  ✓')));
+      console.log('  订单行   分段 ' + d.lines + ' / 一次 ' + o.lines + (d.lines === o.lines ? '  ✓' : '  ✗'));
+      if (diff.length || d.lines !== o.lines) { bad.push('分段合并与一次性查询不一致：' + diff.map(p => p[0]).join('、')); console.log('\n❌ 分段合并有偏差'); }
+      else console.log('\n✅ 分段合并 = 一次性查询（数字完全一致）');
+    }
 
     console.log('\n--- 导出四份文件 ---');
     await ev("(function(){window.__files=[];var old=URL.createObjectURL;URL.createObjectURL=function(b){window.__files.push(b);return old.call(URL,b)};})()");
