@@ -89,12 +89,31 @@ function login() {
     const spanDays = Math.round((new Date(TO + 'T12:00:00Z') - new Date(FROM + 'T12:00:00Z')) / 86400000) + 1;
     const waitSec = Math.min(1500, 90 + Math.round(spanDays * 1.6));
     if (spanDays > 90) console.log('（跨度 ' + spanDays + ' 天，页面会自动分段查询，最长等 ' + waitSec + ' 秒）');
-    let ready = false;
-    for (let attempt = 0; attempt < 2 && !ready; attempt++) {
-      if (attempt === 0) {
-        await ev("(function(){var f=document.getElementById('profitOrderFrom'),t=document.getElementById('profitOrderTo'),b=document.getElementById('profitOrderApply');" +
-          "f.value=" + JSON.stringify(FROM) + ";t.value=" + JSON.stringify(TO) + ";b.click();})()");
+    /* ⚠ 点「查询并计算」前必须等按钮**可点**：页面进来会先跑一次「当天」，
+       那期间 applyBtn.disabled=true，此时 b.click() 会被浏览器直接丢掉，
+       表现为「状态行一直停在今天、等多久都不动」（2026-11-30 踩过，白等 8 分钟）。 */
+    const clickApply = async () => {
+      for (let i = 0; i < 120; i++) {
+        const en = await ev("(function(){var b=document.getElementById('profitOrderApply');return !!b && !b.disabled})()");
+        if (en) break;
+        await sleep(500);
       }
+      const before = await ev("(function(){var e=document.getElementById('profitOrderStatus');return e?e.textContent:''})()") || '';
+      await ev("(function(){var f=document.getElementById('profitOrderFrom'),t=document.getElementById('profitOrderTo'),b=document.getElementById('profitOrderApply');" +
+        "f.value=" + JSON.stringify(FROM) + ";t.value=" + JSON.stringify(TO) + ";b.click();})()");
+      // 点完 6 秒内状态行一点没变 = 这次点击又没生效，直接调函数兜底（照样走真实的分段 + 合并逻辑）
+      for (let i = 0; i < 12; i++) {
+        await sleep(500);
+        const now = await ev("(function(){var e=document.getElementById('profitOrderStatus');return e?e.textContent:''})()") || '';
+        if (now !== before) return 'click';
+      }
+      console.log('  ⚠ 点按钮没反应，改为直接调用 loadProfitOrders(true)');
+      await ev("(function(){try{loadProfitOrders(true);}catch(e){}})()");
+      return 'direct';
+    };
+    let ready = false;
+    for (let attempt = 0; attempt < 3 && !ready; attempt++) {
+      await clickApply();
       let lastLog = 0;
       for (let i = 0; i < waitSec; i++) {
         const st = await ev("(function(){var d=(typeof lastProfitOrderData!=='undefined'?lastProfitOrderData:null);if(!d||!d.range||!d.range.from)return '';return d.range.from+'|'+d.range.to+'|'+((d.series||[]).length)})()") || '';
@@ -103,7 +122,7 @@ function login() {
         if (i - lastLog >= 15) {
           lastLog = i;
           const prog = await ev("(function(){var e=document.getElementById('profitOrderStatus');return e?e.textContent:''})()") || '';
-          console.log('  … ' + i + 's ' + String(prog).slice(0, 120));
+          console.log('  … ' + i + 's ' + String(prog).slice(0, 130));
         }
         await sleep(1000);
       }

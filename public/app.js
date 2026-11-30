@@ -576,17 +576,24 @@ function renderProfitProducts(data){
     +' · 型号由标题自动识别（U3 / BW06 / HG04L…），认不出的归「未识别型号」；广告总额只从页面总利润中扣除，不分摊到系列 · 点卡片可打开该系列出单最多的 Listing</p></div>'
     +'<div class="pp-grid">'+cards+'</div>';
 }
+/* 「近一年」一次要跑好几分钟，这期间用户很可能又点了「近 30 天」。
+   两个请求同时跑，先回来的先渲染、后回来的把新结果盖掉 —— 屏幕上就成了「选的是 30 天、显示的是全年」。
+   用自增 token 只认最后一次请求，过期的直接丢弃（分段循环每段开头也会检查，不会白跑完 12 段）。 */
+let profitLoadToken=0;
+const profitLoadStale=t=>t!==profitLoadToken;
 async function loadProfitOrders(refresh=false){
   const status=$('#profitOrderStatus'),from=$('#profitOrderFrom')?.value,to=$('#profitOrderTo')?.value;if(!status||!from||!to)return;
   if(from>to){status.textContent='开始日期不能晚于结束日期。';return;}
   const applyBtn=$('#profitOrderApply');
+  const token=++profitLoadToken;
   if(applyBtn)applyBtn.disabled=true;
   try{
     let d;
     // 超过 90 天走「分段 + 合并」：广告指标接口硬限制 90 天（且平台只保留近 90 天数据），
     // 一条请求既拿不全广告、又会超过隧道 100 秒上限
-    if(daysSpan(from,to)>ADS_LIMIT_DAYS)d=await loadProfitOrdersChunked(from,to,refresh,status);
+    if(daysSpan(from,to)>ADS_LIMIT_DAYS)d=await loadProfitOrdersChunked(from,to,refresh,status,token);
     else{status.textContent='正在读取订单并匹配 Listing 成本…';d=await mlGet('/api/ml/profit/orders?from='+encodeURIComponent(from)+'&to='+encodeURIComponent(to)+(refresh?'&refresh=1':''));}
+    if(!d||profitLoadStale(token))return;   // 已被更新的请求取代，别覆盖人家
     renderProfitOrders(d);
     // 状态行必须把「平台共多少单 / 实际抓到多少单」摆出来，否则少抓了也看不出来（原来 779 单只显示 465 单就是这个坑）
     const T=d.totals||{};
@@ -605,8 +612,13 @@ async function loadProfitOrders(refresh=false){
       +(d.chunked?' · 已按 '+d.chunked+' 段合并':'')
       +(d.cached?' · 缓存数据':' · 已更新');
   }
-  catch(e){$('#profitOrderSummary').hidden=true;$('#profitOrderRows').innerHTML='<tr><td colspan="9" class="empty">'+escHtml(e.message)+'</td></tr>';status.textContent='订单读取失败：'+e.message;}
-  finally{if(applyBtn)applyBtn.disabled=false;}
+  catch(e){
+    if(profitLoadStale(token))return;      // 过期请求的报错别糊到新结果上
+    $('#profitOrderSummary').hidden=true;
+    $('#profitOrderRows').innerHTML='<tr><td colspan="9" class="empty">'+escHtml(e.message)+'</td></tr>';
+    status.textContent='订单读取失败：'+e.message;
+  }
+  finally{if(applyBtn&&!profitLoadStale(token))applyBtn.disabled=false;}
 }
 
 /* ---- 长区间（按年）支持：分段查询 + 合并 ----
@@ -691,10 +703,12 @@ function mergeProfitData(parts,from,to){
     taxRate:last.taxRate,defaultTaxRate:last.defaultTaxRate,strategy:'chunked',
     orders,products,series,ads,fx,totals:T,updatedAt:Date.now()};
 }
-async function loadProfitOrdersChunked(from,to,refresh,status){
+async function loadProfitOrdersChunked(from,to,refresh,status,token){
   const chunks=profitChunks(from,to),parts=[];
   const t0=Date.now();
   for(let i=0;i<chunks.length;i++){
+    // 用户中途换了区间（token 变了）就立刻停手，别把剩下的段跑完才发现白跑
+    if(profitLoadStale(token))return null;
     const c=chunks[i];
     const head='区间 '+from+' 至 '+to+' 超过 '+ADS_LIMIT_DAYS+' 天，按 '+chunks.length+' 段读取（第 '+(i+1)+'/'+chunks.length+' 段：'+c.from+' ~ '+c.to+'）';
     let lastErr=null;
@@ -708,6 +722,7 @@ async function loadProfitOrdersChunked(from,to,refresh,status){
         if(attempt<PROFIT_CHUNK_RETRY)await new Promise(r=>setTimeout(r,1500));
       }
     }
+    if(profitLoadStale(token))return null;
     if(lastErr)throw new Error('第 '+(i+1)+' 段（'+c.from+' ~ '+c.to+'）读取失败：'+(lastErr.message||lastErr));
   }
   return mergeProfitData(parts,from,to);
