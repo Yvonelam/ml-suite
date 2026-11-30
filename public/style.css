@@ -736,6 +736,8 @@ a.pp-card:hover{border-color:#3a3a46;background:rgba(255,255,255,.05);transform:
 .brand{position:relative}
 .theme-menu{position:fixed;left:14px;top:66px;z-index:60;min-width:214px;padding:6px;border:1px solid var(--bd2);border-radius:14px;background:linear-gradient(145deg,rgba(20,24,44,.94),rgba(12,15,30,.9));backdrop-filter:blur(24px) saturate(160%);-webkit-backdrop-filter:blur(24px) saturate(160%);box-shadow:0 18px 50px rgba(0,0,0,.5)}
 .theme-menu[hidden]{display:none}
+/* 从账户下拉打开时由 JS 贴边定位（手机端没有侧边栏 Logo，入口在账户菜单里） */
+.theme-menu.anchored{max-height:calc(100vh - 24px);overflow:auto;z-index:70}
 .theme-menu h4{margin:4px 10px 7px;font-size:10px;color:var(--mut);font-weight:500;letter-spacing:.04em}
 .theme-item{display:flex;align-items:center;gap:10px;width:100%;padding:9px 10px;border:0;border-radius:9px;background:none;color:var(--ink);font:inherit;font-size:12px;cursor:pointer;text-align:left}
 .theme-item:hover{background:rgba(255,255,255,.08)}

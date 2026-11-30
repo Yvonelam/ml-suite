@@ -1071,12 +1071,45 @@ function bindThemeMenu() {
   applyTheme(t);
   const brand = $('#brandLogo'), menu = $('#themeMenu');
   if (!brand || !menu) return;
-  const toggle = () => { menu.hidden = !menu.hidden; brand.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true'); };
+  /* 手机端侧边栏收起后 Logo 是看不到的，所以账户下拉里也放一个入口（「美术风格」）。
+     从账户菜单打开时把面板**贴到账户按钮下方、右对齐**，不再用桌面那套固定在左上角的坐标；
+     超出屏幕就往回收，短屏（手机）再从底部顶回来。 */
+  const resetPos = () => {
+    menu.classList.remove('anchored');
+    menu.style.left = menu.style.top = menu.style.right = menu.style.bottom = '';
+  };
+  const close = () => { menu.hidden = true; brand.setAttribute('aria-expanded', 'false'); resetPos(); };
+  const openAt = (anchor) => {
+    menu.hidden = false;
+    const r = (anchor || brand).getBoundingClientRect();
+    const w = menu.offsetWidth || 214, h = menu.offsetHeight || 320;
+    const pad = 8;
+    const left = Math.min(Math.max(pad, r.right - w), Math.max(pad, innerWidth - w - pad));
+    let top = r.bottom + 8;
+    if (top + h > innerHeight - pad) top = Math.max(pad, Math.min(innerHeight - h - pad, r.top - h - 8));
+    menu.classList.add('anchored');
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+    menu.style.right = 'auto';
+    menu.style.bottom = 'auto';
+    brand.setAttribute('aria-expanded', 'true');
+  };
+  const toggle = () => { if (menu.hidden) openAt(brand); else close(); };
   brand.addEventListener('click', e => { e.stopPropagation(); toggle(); });
   brand.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
-  document.addEventListener('click', e => { if (!menu.hidden && !e.target.closest('#themeMenu')) { menu.hidden = true; brand.setAttribute('aria-expanded', 'false'); } });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !menu.hidden) { menu.hidden = true; brand.setAttribute('aria-expanded', 'false'); } });
-  $$('.theme-item').forEach(b => b.addEventListener('click', () => { applyTheme(b.dataset.t); menu.hidden = true; brand.setAttribute('aria-expanded', 'false'); }));
+  // 账户下拉里的入口：先收起账户菜单，再把风格面板贴到账户按钮下方
+  const accBtn = $('#accountTheme'), accToggle = $('#accountToggle'), accMenu = $('#accountMenu');
+  if (accBtn) accBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    if (accMenu) accMenu.hidden = true;
+    if (accToggle) accToggle.setAttribute('aria-expanded', 'false');
+    if (menu.hidden) openAt(accToggle); else close();
+  });
+  document.addEventListener('click', e => { if (!menu.hidden && !e.target.closest('#themeMenu')) close(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !menu.hidden) close(); });
+  // 转屏 / 缩放后原来的坐标就不对了，直接收起，下次点会重新贴边
+  window.addEventListener('resize', () => { if (!menu.hidden) close(); });
+  $$('.theme-item').forEach(b => b.addEventListener('click', () => { applyTheme(b.dataset.t); close(); }));
 }
 bindThemeMenu();
 
