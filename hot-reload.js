@@ -39,6 +39,11 @@ function createWatcher(opts) {
      不排除的话，调一次探针就重启一次服务 —— 正在跑的探针会被自己打断，
      刚建立的会话、正在发的美客多请求全丢，排查时会误判成「探针把服务搞崩了」。 */
   const IGNORE = /^(?:probe-|audit-).*\.js$/i;
+  /* 只看根目录会漏掉 lib/ —— server.js 里所有工具模块都是 require('./lib/xxx')，
+     Node 一旦 require 过就进了模块缓存，改完不重启等于白改。
+     踩过：给 lib/profit-xlsx.js 加了「变体销量」表，探针跑出来的 Excel 还是三张表，
+     查了半天以为是条件写错，其实服务端压根没加载新文件。 */
+  const SUBDIRS = ['lib'];
   function scan() {
     const out = new Map();
     let names = [];
@@ -47,6 +52,15 @@ function createWatcher(opts) {
       if (!/\.js$/i.test(n)) continue;
       if (IGNORE.test(n)) continue;
       try { out.set(n, fs.statSync(path.join(root, n)).mtimeMs); } catch (e) { /* 文件正被写入时可能 stat 失败，忽略 */ }
+    }
+    for (const d of SUBDIRS) {
+      let sub = [];
+      try { sub = fs.readdirSync(path.join(root, d)); } catch (e) { continue; }
+      for (const n of sub) {
+        if (!/\.js$/i.test(n)) continue;
+        if (IGNORE.test(n)) continue;
+        try { out.set(d + '/' + n, fs.statSync(path.join(root, d, n)).mtimeMs); } catch (e) { }
+      }
     }
     return out;
   }
