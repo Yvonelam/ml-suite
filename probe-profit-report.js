@@ -125,6 +125,12 @@ const ok = (cond, label, extra) => { cond ? pass++ : fail++; console.log('  ' + 
       ok(/系列利润明细/.test(rpt) && /逐单明细/.test(rpt) && /净利润/.test(rpt), '报告含系列利润表 / 逐单明细 / 净利润 KPI');
       ok(/产品利润报告/.test(rpt) && /<!DOCTYPE html>/.test(rpt), '是完整 HTML 文档');
       ok(productRows === seriesCount, '报告系列行数 = 页面系列数', productRows + ' vs ' + seriesCount);
+      // 系列行下面挂的变体子行：只有「一个系列多个 Listing」的才拆，所以期望值不是 Listing 总数
+      const varRows = (rpt.match(/<tr class="var-row">/g) || []).length;
+      const wantVar = await ev("(function(){return (lastProfitOrderData&&lastProfitOrderData.series||[]).filter(function(p){return (Number(p.listingCount)||1)>1}).reduce(function(s,p){return s+(Number(p.listingCount)||1)},0)})()") || 0;
+      ok(wantVar > 0 ? varRows === wantVar : varRows === 0, '报告变体子行数 = 多 Listing 系列的 Listing 数', varRows + ' vs ' + wantVar);
+      ok(!wantVar || /↳/.test(rpt), '变体子行带 ↳ 缩进标记（打印出来能看出从属关系）');
+      ok(!/var-row[\s\S]{0,600}\$\{/.test(rpt), '变体子行没有模板漏值');
       ok(!/\$\{|undefined|NaN/.test(rpt.replace(/<script[\s\S]*?<\/script>/g, '')), '报告里没有模板漏值 / NaN');
       ok(!/https?:\/\/[^"]*\.(js|css)/i.test(rpt), '报告不引外部 js/css（离线可看）');
       const out = path.join(__dirname, 'probe-out', 'profit-report.html');
@@ -255,7 +261,7 @@ const ok = (cond, label, extra) => { cond ? pass++ : fail++; console.log('  ' + 
       const wb = new ExcelJS.Workbook();
       await wb.xlsx.load(xbuf);
       const names = wb.worksheets.map(w => w.name);
-      ok(names.includes('系列利润') && names.includes('订单明细') && names.includes('口径与汇率'), '三张表齐全', names.join(' / '));
+      ok(names.includes('系列利润') && names.includes('订单明细') && names.includes('口径与汇率'), '四张表齐全（含变体销量）', names.join(' / '));
       const s1 = wb.getWorksheet('系列利润'), s2 = wb.getWorksheet('订单明细');
       const s1Rows = s1.rowCount - 3 - 4;   // 标题2行 + 表头1行 + 合计1行 + 空行1行 + 广告/净利2行
       ok(prodCount > 0 && s1Rows === prodCount, '系列利润行数 = 页面系列数', s1Rows + ' vs ' + prodCount);

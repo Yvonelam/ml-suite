@@ -125,6 +125,45 @@ function buildProfitReportHTML(d, opt) {
     };
   });
 
+  /* 系列行下面挂变体：一个型号在美客多是几个独立 Listing（颜色 / 容量），
+     系列合计要保留，同时也得看得见「哪个颜色在跑」。
+     标签算法与页面 ppVariantLabels() 完全一致：取各标题里不一样的词，挑不出来退回 Listing 尾四位。 */
+  const varWords = t => String(t || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^A-Z0-9]+/).filter(Boolean);
+  function varLabels(list) {
+    const all = list.map(x => varWords(x.title));
+    const common = all.length ? new Set(all[0].filter(w => all.every(a => a.indexOf(w) > -1))) : new Set();
+    const seen = new Set();
+    return list.map((x, i) => {
+      let lab = (all[i] || []).filter(w => !common.has(w)).slice(-2).join(' ');
+      if (!lab || seen.has(lab)) lab = (lab ? lab + ' · ' : '') + '#' + String(x.itemId || '').slice(-4);
+      seen.add(lab);
+      return lab;
+    });
+  }
+  const varRow = (p, lab, share) => {
+    const neg = Number(p.profitCny) < 0;
+    return `<tr class="var-row">
+      <td></td>
+      <td class="name var">↳ ${escHtml(lab)}<small>${escHtml(p.itemId || '')}</small></td>
+      <td class="num">${rptNum(p.units)}</td>
+      <td class="num">${share == null || !isFinite(share) ? '—' : rptPct(share)}</td>
+      <td class="num">${rptNum(p.orders)}</td>
+      <td class="num">${p.cancelledUnits ? rptNum(p.cancelledUnits) : '—'}</td>
+      <td class="num">${rptNum(p.revenue, 2)}</td>
+      <td class="num">${rptYuan(p.revenueCny)}</td>
+      <td class="num">${rptNum(p.saleFee, 2)}</td>
+      <td class="num">${rptNum(p.shipping, 2)}</td>
+      <td class="num">${rptNum(p.tax, 2)}</td>
+      <td class="num">${rptYuan(p.cost)}</td>
+      <td class="num ${neg ? 'neg' : 'pos'}">${rptYuan(p.profitCny)}</td>
+      <td class="num ${neg ? 'neg' : ''}">${rptPct(p.margin)}</td>
+      <td class="num">—</td>
+    </tr>`;
+  };
+  const variantsOf = name => bySeries
+    ? (d.products || []).filter(x => (x.series || '未识别型号') === name).sort((a, b) => (Number(b.units) || 0) - (Number(a.units) || 0))
+    : [];
+
   /* 图表只画前 N 个产品：16 个产品全画时 SVG 高度接近 700px，
      打印分页会把整块 SVG 切掉（实测「收入 vs 成本」那张在 PDF 里只剩标题、图是空白），
      而且一条图里 16 行也看不清。完整数据在下方明细表里，缺不了。 */
@@ -138,7 +177,11 @@ function buildProfitReportHTML(d, opt) {
 
   const productTable = rows.map(r => {
     const p = r.p, neg = Number(p.profitCny) < 0;
-    return `<tr>
+    const vars = variantsOf(labelOf(p));
+    const sub = vars.length > 1
+      ? varLabels(vars).map((lab, i) => varRow(vars[i], lab, (Number(vars[i].units) || 0) / (Number(p.units) || 1) * 100)).join('')
+      : '';
+    return `<tr class="ser-row">
       <td class="num">${r.rank}</td>
       <td class="name"><b>${escHtml(labelOf(p))}</b><small>${escHtml(subOf(p))}</small></td>
       <td class="num">${rptNum(p.units)}</td>
@@ -154,7 +197,7 @@ function buildProfitReportHTML(d, opt) {
       <td class="num ${neg ? 'neg' : 'pos'}"><b>${rptYuan(p.profitCny)}</b></td>
       <td class="num ${neg ? 'neg' : ''}">${rptPct(p.margin)}</td>
       <td class="num">${r.profitShare == null || !isFinite(r.profitShare) ? '—' : rptPct(r.profitShare)}</td>
-    </tr>`;
+    </tr>${sub}`;
   }).join('');
   const productSum = `<tr class="sum">
       <td></td><td>合计 ${rptNum(products.length)} 个${bySeries ? '系列' : '产品'}</td>
@@ -223,6 +266,10 @@ function buildProfitReportHTML(d, opt) {
   td.name{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   td.name small{display:block;color:#94a3b8;font-size:10.5px}
   tr.sum td{background:#f8fafc;font-weight:700;border-top:2px solid #cbd5e1}
+  /* 系列行下面挂变体：底色压暗一档、字号降一级，打印出来能一眼看出是从属关系 */
+  tr.var-row td{background:#fbfdff;color:#64748b;font-size:11px;border-bottom:1px dashed #eef2f7}
+  tr.var-row td.name{padding-left:20px}
+  tr.var-row td.name.var small{color:#a8b3c2}
   tr.dead td{color:#94a3b8;text-decoration:line-through}
   .pos{color:${RPT.pos};font-weight:700} .neg{color:${RPT.neg};font-weight:700}
   .chart{border:1px solid #e2e8f0;border-radius:10px;padding:8px 10px;margin:8px 0;overflow:hidden}
@@ -310,7 +357,7 @@ ${orderCut > 0 ? `<div class="cut">另 ${rptNum(orderCut)} 行未印在本文件
 
 <div class="note">
   <b>口径说明</b><br>
-  0. <b>按系列（型号）合并</b>：同一个型号的不同颜色 / 变体在美客多是各自独立的 Listing，报告按标题里识别出的型号（U3 / BW06 / HG04L…）把它们的订单与利润合并成一条；逐单明细第二列给出系列名，第三列仍是 Listing ID，需要拆开看时按 Listing ID 筛。<br>
+  0. <b>按系列（型号）合并</b>：同一个型号的不同颜色 / 变体在美客多是各自独立的 Listing，报告按标题里识别出的型号（U3 / BW06 / HG04L…）把它们的订单与利润合并成一条；<b>系列行下面的浅灰小字行就是该系列的各个变体</b>（「↳ PRETO」），它的「销量占比」是<b>占所属系列</b>的比重，不是占全店；变体行只是拆开看，不参与合计。 逐单明细第二列给出系列名，第三列仍是 Listing ID，需要拆开看时按 Listing ID 筛。<br>
   1. 件数口径：表内「有效件数」只算未取消的行，「取消件」单列；两者相加才等于美客多后台「已售出」件数（KPI 里那个数），所以表内合计天然小于后台 —— 不是丢单。取消单不计入收入与利润，逐单明细里整行置灰划掉。<br>
   2. 系列利润 = 收入 − 平台佣金 − 尾程运费 − 税费 − 产品成本 − 头程；<b>广告费不分摊到系列</b>，只从整体净利润里扣一次。${!ads.available ? '<b>本期广告费未计入</b>（' + escHtml(ads.error || '广告数据不可用') + '），净利润一栏按订单利润处理。' : ''}${ads.partial ? '本区间广告费<b>只覆盖 ' + escHtml(ads.covers ? ads.covers.from + '~' + ads.covers.to : '部分区间') + '</b>（平台只保留近 90 天指标），更早的订单利润没扣广告费，净利润偏乐观。' : ''}<br>
   3. 税费：平台返回 <code>order.taxes.amount</code> 有数字就用平台值；巴西站平台不代扣，按订单收入 × ${rptNum((d.taxRate || 0) * 100, 1)}% 估算，因此是<b>估算值</b>。<br>
