@@ -217,7 +217,7 @@ const ok = (cond, label, extra) => { cond ? pass++ : fail++; console.log('  ' + 
       console.log('  📷 ' + png);
     }
 
-    console.log('--- 5. 导出 Excel（三张表）---');
+    console.log('--- 5. 导出 Excel（四张表）---');
     await send('Page.navigate', { url: HOST + '/index.html#profit' });
     for (let i = 0; i < 40; i++) { await sleep(300); if (await ev('document.title||""')) break; }
     await ev("(function(){var s=document.getElementById('splash');if(s)s.style.setProperty('display','none','important');})()");
@@ -236,6 +236,10 @@ const ok = (cond, label, extra) => { cond ? pass++ : fail++; console.log('  ' + 
     }
     const prodCount = await ev("(function(){return (lastProfitOrderData&&lastProfitOrderData.series||[]).length})()") || 0;
     const ordCount = await ev("(function(){return (lastProfitOrderData&&lastProfitOrderData.orders||[]).length})()") || 0;
+    const pageListingCount = await ev("(function(){return (lastProfitOrderData&&lastProfitOrderData.products||[]).length})()") || 0;
+    const seriesUnits = await ev("(function(){return (lastProfitOrderData&&lastProfitOrderData.series||[]).reduce(function(s,p){return s+(Number(p.units)||0)},0)})()") || 0;
+    const seriesOrders = await ev("(function(){return (lastProfitOrderData&&lastProfitOrderData.series||[]).reduce(function(s,p){return s+(Number(p.orders)||0)},0)})()") || 0;
+    const topSeries = await ev("(function(){var a=(lastProfitOrderData&&lastProfitOrderData.series||[]).slice();a.sort(function(x,y){return (Number(y.units)||0)-(Number(x.units)||0)});return a[0]?{name:a[0].series,units:Number(a[0].units)||0,listings:Number(a[0].listingCount)||0}:null})()");
     await ev("(function(){window.__xls=null;var old=URL.createObjectURL;URL.createObjectURL=function(b){b.arrayBuffer().then(function(buf){var u=new Uint8Array(buf),bin='';for(var i=0;i<u.length;i++)bin+=String.fromCharCode(u[i]);window.__xls={size:b.size,b64:btoa(bin)};});return old.call(URL,b)};})()");
     await ev("(function(){document.getElementById('profitExportXlsx').click();})()");
     let xls = null;
@@ -260,6 +264,39 @@ const ok = (cond, label, extra) => { cond ? pass++ : fail++; console.log('  ' + 
       ok(!!s2.autoFilter, '订单明细带筛选器（可按系列/状态筛）');
       const anyNum = s1.getRow(4).getCell(13).numFmt;
       ok(anyNum && String(anyNum).includes('#,##0'), '利润列有千分位数字格式', String(anyNum));
+
+      /* ---- 变体销量：系列下面把变体摊开，但 Σ变体 必须等于 Σ系列（一条都不能多、一条都不能少） ---- */
+      ok(names.includes('变体销量'), '有「变体销量」表（系列明细摊到变体）', names.join(' / '));
+      ok(names.indexOf('变体销量') < names.indexOf('口径与汇率'), '变体表排在口径说明之前（跟页面顺序一致）', names.indexOf('变体销量') + ' < ' + names.indexOf('口径与汇率'));
+      const s4 = wb.getWorksheet('变体销量');
+      if (s4) {
+        const vRows = s4.rowCount - 3;    // 标题1行 + 表头1行 + 合计1行
+        ok(vRows === pageListingCount, '变体表行数 = Listing 数（每个变体一行）', vRows + ' vs ' + pageListingCount);
+        const cellN = c => { const v = c && c.value; if (v == null) return 0; if (typeof v === 'object' && v.result != null) return Number(v.result) || 0; return Number(v) || 0; };
+        let vu = 0, vo = 0;
+        const perSeries = {};
+        for (let i = 3; i <= s4.rowCount - 1; i++) {
+          const r = s4.getRow(i);
+          const ser = String(r.getCell(1).value || '');
+          vu += cellN(r.getCell(3));
+          vo += cellN(r.getCell(6));
+          perSeries[ser] = (perSeries[ser] || 0) + cellN(r.getCell(3));
+          if (!String(r.getCell(2).value || '').trim()) { ok(false, '第 ' + i + ' 行变体标签为空'); break; }
+        }
+        ok(vu === seriesUnits, 'Σ变体有效件数 = Σ系列有效件数（拆解无损）', vu + ' vs ' + seriesUnits);
+        ok(vo === seriesOrders, 'Σ变体订单数 = Σ系列订单数', vo + ' vs ' + seriesOrders);
+        if (topSeries && topSeries.name) {
+          ok(perSeries[topSeries.name] === topSeries.units, '最大系列「' + topSeries.name + '」的变体合计 = 该系列单量', (perSeries[topSeries.name] || 0) + ' vs ' + topSeries.units);
+        }
+        const last = s4.getRow(s4.rowCount);
+        ok(String(last.getCell(1).value || '').indexOf('合计') === 0, '变体表末行是合计', String(last.getCell(1).value || ''));
+        ok(cellN(last.getCell(3)) === seriesUnits, '合计行件数 = Σ系列', cellN(last.getCell(3)) + ' vs ' + seriesUnits);
+        // 「占系列%」每个系列内部应各自加总到 100%，也就是全表合计 = 系列个数
+        let share = 0;
+        for (let i = 3; i <= s4.rowCount - 1; i++) share += cellN(s4.getRow(i).getCell(4));
+        const nSer = Object.keys(perSeries).length;
+        ok(Math.abs(share - nSer) < 0.01, '「占系列%」每个系列内部加总到 100%', (share * 100).toFixed(1) + '% / ' + nSer + ' 个系列');
+      }
     }
 
     console.log('\n--- 4. 控制台 ---');
