@@ -127,9 +127,11 @@ const ok = (c, label, extra) => { if (c) { pass++; console.log('  ✓ ' + label)
     for (const x of tiles) console.log('    ' + x.k + ' = ' + x.v + (x.sub ? '   (' + x.sub + ')' : ''));
     const g = (k) => { const f = tiles.find(x => x.k.indexOf(k) >= 0); return f ? f : null; };
     const numOf = (s) => Number(String(s || '0').replace(/[^\d.]/g, '')) || 0;
+    // 页面上千分位带逗号（1,604 件），比对数字前得先剥掉
+    const digits = (s) => String(s || '').replace(/[^\d]/g, '');
     ok(g('全部订单') && numOf(g('全部订单').v) === T.allOrders, '「全部订单」= ' + T.allOrders + ' 单（含取消）', g('全部订单'));
     ok(g('售出件数') && numOf(g('售出件数').v) === T.units, '「售出件数」= ' + T.units + ' 件（含取消）', g('售出件数'));
-    ok(g('售出件数') && g('售出件数').sub.indexOf(String(T.validUnits)) >= 0, '售出件数副标题给出有效 ' + T.validUnits + ' 件', g('售出件数') && g('售出件数').sub);
+    ok(g('售出件数') && digits(g('售出件数').sub).indexOf(String(T.validUnits)) >= 0, '售出件数副标题给出有效 ' + T.validUnits + ' 件', g('售出件数') && g('售出件数').sub);
     ok(g('全部订单') && T.cancelledOrders > 0 && g('全部订单').sub.indexOf(String(T.cancelledOrders)) >= 0, '全部订单副标题给出取消 ' + T.cancelledOrders + ' 单', g('全部订单') && g('全部订单').sub);
     ok(T.units === T.validUnits + T.cancelledUnits, '件数自洽：' + T.validUnits + ' + ' + T.cancelledUnits + ' = ' + T.units);
 
@@ -178,7 +180,7 @@ const ok = (c, label, extra) => { if (c) { pass++; console.log('  ✓ ' + label)
     ok(pp.loaded >= Math.ceil(pp.cards * 0.6), '至少 60% 主图真实加载成功（' + pp.loaded + '/' + pp.cards + '）');
     ok(pp.unitsSum === T.validUnits, '产品件数合计 = 有效件数 ' + T.validUnits, pp.unitsSum);
     ok(Math.abs(pp.profitSum - T.profitCny) < 1, '产品利润合计 ≈ 订单利润合计 ' + T.profitCny, pp.profitSum);
-    ok(/有效/.test(pp.head) && pp.head.indexOf(String(T.validUnits)) >= 0, '区块说明给出有效件数');
+    ok(/有效/.test(pp.head) && digits(pp.head).indexOf(String(T.validUnits)) >= 0, '区块说明给出有效件数');
     ok(/取消|退款/.test(pp.head) || T.cancelledUnits === 0, '区块说明标出取消 / 退款件数');
 
     // [3.5] 系列下的变体拆解
