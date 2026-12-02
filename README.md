@@ -52,7 +52,7 @@ ml-suite/
 │   ├── theme-*.css           # 5 套美术风格（color / gold / mist / motion）
 │   └── vendor/               # 本地化的 pdf-lib / pdf.js（箱唛裁切用）
 │
-├── hot-reload.js             # 热重载监视（轮询 *.js 的 mtime，变了就重启服务）
+├── hot-reload.js             # 热重载监视（轮询根目录 + lib/ 下 *.js 的 mtime，变了就重启服务）
 ├── report-schedule.js        # 发报调度决策（纯函数：时区换算 + 该不该发 + 下次时间）
 ├── version.js                # 版本管理：save / list / rollback / base / apply
 ├── handoff.js                # 生成「交给外部 AI 的开场白」（含当前基座）+ 源码打包 + DOM 契约清单
@@ -115,9 +115,11 @@ Windows 用户可直接双击 **`启动公网服务.bat`**。
 |---|---|
 | **前端**（`public/` 下的 html / js / css） | **刷新浏览器即可**，无需重启（静态资源已设 `Cache-Control: no-store`） |
 | **后端**（根目录 `.js`：`server.js`、`dm-client.js`、`daily-report.js` 等） | **自动重启服务**（启动器每秒检查一次文件修改时间，防抖 800ms 后重启；**Cloudflare 隧道全程在线，公网不会断**） |
+| **后端模块**（`lib/*.js`：`series.js`、`profit-xlsx.js`、`html-to-pdf.js` 等） | 同上，**自动重启**。这一条是 2026-12-02 补的：以前只扫根目录，改 `lib/` 里的模块**不会**触发重启，而 Node 一旦 `require` 过就进了模块缓存 —— 现象是「代码改了、探针跑出来还是老结果」，很容易误判成条件写错。 |
 
 - 关闭热重载：启动前设环境变量 `WATCH=0`
 - ⚠️ 热重载由 `启动公网服务.bat` / `npm run public` 提供。若你用的是 `npm start`，后端改动仍需自己 `Ctrl+C` 重启
+- ⚠️ 改了 `hot-reload.js` 本身要**重启一次启动器**（`停止公网服务` → `启动公网服务`）才生效：监听逻辑跑在启动器进程里，重启子服务不会替换它。
 
 ### 版本管理
 
