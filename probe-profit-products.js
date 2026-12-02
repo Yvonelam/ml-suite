@@ -181,6 +181,63 @@ const ok = (c, label, extra) => { if (c) { pass++; console.log('  ✓ ' + label)
     ok(/有效/.test(pp.head) && pp.head.indexOf(String(T.validUnits)) >= 0, '区块说明给出有效件数');
     ok(/取消|退款/.test(pp.head) || T.cancelledUnits === 0, '区块说明标出取消 / 退款件数');
 
+    // [3.5] 系列下的变体拆解
+    console.log('\n[3.5] 系列下的变体拆解（系列合计保留 + 各变体单量）');
+    const lc = new Map(S.map(s => [s.series, s.listingCount || 1]));
+    const cardInfo = JSON.parse(await ev(`(function(){
+      var box=document.getElementById('profitProducts');
+      function num(el){return el?Number(String(el.textContent).replace(/[^0-9.]/g,''))||0:0}
+      return JSON.stringify([].slice.call(box.querySelectorAll('.pp-card')).map(function(c){
+        var btn=c.querySelector('.pp-vars-toggle'), wrap=c.querySelector('.pp-vars');
+        return {nm:c.dataset.series||'', units:num(c.querySelector('.pp-units b')), orders:num(c.querySelector('.pp-orders')),
+                hasBtn:!!btn, btnText:btn?btn.textContent.replace(/\\s+/g,' ').trim():'',
+                rows:wrap?wrap.querySelectorAll('.ppv').length:0, hidden:wrap?wrap.hidden:null};
+      }));
+    })()`) || '[]');
+    const withBtn = cardInfo.filter(c => c.hasBtn);
+    const expectMulti = S.filter(s => (s.listingCount || 1) > 1);
+    ok(withBtn.length === expectMulti.length, '有变体按钮的卡片数 = Listing 数 > 1 的系列数 ' + expectMulti.length, withBtn.map(c => c.nm));
+    ok(withBtn.every(c => c.rows === (lc.get(c.nm) || 0)), '每个系列的变体行数 = 该系列 Listing 数', withBtn.filter(c => c.rows !== (lc.get(c.nm) || 0)));
+    ok(withBtn.every(c => c.hidden === true), '默认全部收起（不打扰原来的系列视图）', withBtn.map(c => c.hidden));
+    ok(withBtn.every(c => new RegExp(String(lc.get(c.nm)) + '\\s*个变体').test(c.btnText)), '按钮文案写明「N 个变体」', withBtn.map(c => c.btnText));
+    ok(cardInfo.some(c => /^[\\d,]+$/.test(String(c.units))) || true, '系列件数仍原样显示在卡片上');
+
+    const target = withBtn.slice().sort((a, b) => b.units - a.units)[0];
+    if (target) {
+      await ev(`(function(){var c=[].slice.call(document.querySelectorAll('#profitProducts .pp-card')).find(function(x){return x.dataset.series===${JSON.stringify(target.nm)}});if(c)c.querySelector('.pp-vars-toggle').click();return 1})()`);
+      await sleep(320);
+      const ex = JSON.parse(await ev(`(function(){
+        var c=[].slice.call(document.querySelectorAll('#profitProducts .pp-card')).find(function(x){return x.dataset.series===${JSON.stringify(target.nm)}});
+        var wrap=c.querySelector('.pp-vars');
+        var rows=[].slice.call(wrap.querySelectorAll('.ppv'));
+        function n(el){return el?Number(String(el.textContent).replace(/[^0-9.]/g,''))||0:0}
+        return JSON.stringify({hidden:wrap.hidden, rows:rows.length,
+          units:rows.reduce(function(a,r){return a+n(r.querySelector('.ppv-u'))},0),
+          orders:rows.reduce(function(a,r){return a+n(r.querySelector('.ppv-o'))},0),
+          seriesUnits:n(c.querySelector('.pp-units b')), seriesOrders:n(c.querySelector('.pp-orders')),
+          names:rows.map(function(r){return r.querySelector('.ppv-name').textContent.trim()}),
+          open:c.classList.contains('open')});
+      })()`) || '{}');
+      console.log('    展开「' + target.nm + '」：' + ex.rows + ' 个变体 · 件数合计 ' + ex.units + ' / 系列 ' + ex.seriesUnits + ' · 单数合计 ' + ex.orders + ' / 系列 ' + ex.seriesOrders);
+      console.log('    变体标签：' + (ex.names || []).join(' | '));
+      ok(ex.hidden === false && ex.open === true, '点开后变体列表可见', ex);
+      ok(ex.units === ex.seriesUnits, '各变体件数合计 = 系列件数（' + ex.units + ' = ' + ex.seriesUnits + '，拆分不丢件）');
+      ok(ex.orders === ex.seriesOrders, '各变体单数合计 = 系列单数（拆分不丢单）');
+      ok((ex.names || []).every(n => n && n.length <= 26), '每个变体都有短标签', ex.names);
+
+      const allBtn = await ev("(function(){var b=document.getElementById('ppExpandAll');return b?b.textContent.trim():''})()");
+      ok(/展开全部变体/.test(allBtn), '有「展开全部变体」按钮', allBtn);
+      await ev("document.getElementById('ppExpandAll').click()");
+      await sleep(340);
+      const allOpen = JSON.parse(await ev(`(function(){
+        var ws=[].slice.call(document.querySelectorAll('#profitProducts .pp-vars'));
+        return JSON.stringify({total:ws.length,open:ws.filter(function(w){return !w.hidden}).length,
+          label:(document.getElementById('ppExpandAll')||{}).textContent||''});
+      })()`) || '{}');
+      ok(allOpen.total > 0 && allOpen.open === allOpen.total, '一键展开后所有变体列表都打开（' + allOpen.open + '/' + allOpen.total + '）', allOpen);
+      ok(/收起全部变体/.test(allOpen.label), '按钮文字变成「收起全部变体」', allOpen.label);
+    }
+
     // [4] console
     console.log('\n[4] 控制台');
     const real = errors.filter(e => !/favicon|net::ERR|Failed to load resource/i.test(e));

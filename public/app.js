@@ -531,6 +531,27 @@ function renderProfitOrders(data){
 // 系列出单统计：按「型号」聚合（U3 / BW06 / HG04L…），同型号的不同颜色、不同变体合并成一张卡。
 // 型号由服务端从标题里自动识别（见 lib/series.js）；识别不出来的归「未识别型号」。
 // 件数口径跟上面汇总一致（有效件数 / 取消件数分开）。
+/* 同型号下有几个变体（= 几个 Listing）：用「各标题里不一样的词」当标签，
+   比如 U3 的三个链接分别带 PRETO / ROSA / BRANCO，就显示成这三个词。
+   标题里挑不出差异词（同一个 Listing 的重复行、或标题一模一样）就退回 Listing 号尾四位。 */
+function ppVariantLabels(list){
+  const words=t=>String(t||'').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').split(/[^A-Z0-9]+/).filter(Boolean);
+  const all=list.map(x=>words(x.title));
+  const common=all.length?new Set(all[0].filter(w=>all.every(a=>a.indexOf(w)>-1))):new Set();
+  const raw=list.map((x,i)=>{
+    const diff=(all[i]||[]).filter(w=>!common.has(w));
+    return diff.slice(-2).join(' ');
+  });
+  const seen={};
+  return raw.map((lab,i)=>{
+    let s=lab||'';
+    if(!s||seen[s])s=(s? s+' · ':'')+'#'+String(list[i].itemId||'').slice(-4);
+    seen[s]=1;return s;
+  });
+}
+// 展开状态跟着会话走：换区间重渲染后，之前展开的系列还展开（不然每次查询都要重新点一遍）
+let ppAllOpen=false;
+const ppOpenSet=new Set();
 function renderProfitProducts(data){
   const box=$('#profitProducts');if(!box)return;
   // 旧缓存 / summary 响应没有 series，就退回逐 Listing，别把面板搞空
@@ -541,6 +562,11 @@ function renderProfitProducts(data){
   const validUnits=list.reduce((s,p)=>s+(Number(p.units)||0),0);
   const deadUnits=list.reduce((s,p)=>s+(Number(p.cancelledUnits)||0),0);
   const listingTotal=list.reduce((s,p)=>s+(Number(p.listingCount)||0),0);
+  // 变体明细：products 本来就是「一个 Listing 一条」，按 series 分回去即可
+  const products=data.products||[];
+  const variantsOf=name=>products.filter(x=>x.series===name)
+    .sort((a,b)=>(Number(b.units)||0)-(Number(a.units)||0));
+  let variantCards=0;
   const cards=list.map(p=>{
     const thumb=String(p.thumbnail||'').replace(/^http:\/\//i,'https://');
     const profit=Number(p.profitCny)||0,cls=profit<0?'negative':'';
@@ -566,15 +592,75 @@ function renderProfitProducts(data){
       +'<div class="pp-metrics"><span class="pp-margin">利润率 '+(p.margin==null?'—':Number(p.margin).toFixed(2)+'%')+'</span>'
         +(pending>0?'<span class="pp-warn">'+fmt(pending)+' 行待核对</span>':'')+'</div>'
       +'</div>';
-    return p.permalink
-      ?'<a class="pp-card" href="'+escHtml(p.permalink)+'" target="_blank" rel="noreferrer">'+img+body+'</a>'
-      :'<div class="pp-card">'+img+body+'</div>';
+    // ---- 变体拆解：系列合计一个数都不动，只是多一层「各变体各出了多少」 ----
+    const vars=useSeries?variantsOf(name):[];
+    let more='';
+    if(vars.length>1){
+      variantCards++;
+      const total=Number(p.units)||0;
+      const labs=ppVariantLabels(vars);
+      const rows=vars.map((v,i)=>{
+        const vu=Number(v.units)||0,vo=Number(v.orders)||0;
+        const pct=total?vu/total*100:0;
+        const tag='<span class="ppv-name" title="'+escHtml((v.title||'')+'｜'+v.itemId)+'">'+escHtml(labs[i]||v.itemId||'')+'</span>'
+          +'<span class="ppv-bar" aria-hidden="true"><i style="width:'+Math.max(2,Math.round(pct))+'%"></i></span>'
+          +'<span class="ppv-u">'+fmt(vu)+' 件</span>'
+          +'<span class="ppv-o">'+fmt(vo)+' 单</span>'
+          +'<span class="ppv-s">'+(total?pct.toFixed(1)+'%':'—')+'</span>';
+        return v.permalink
+          ?'<a class="ppv" href="'+escHtml(v.permalink)+'" target="_blank" rel="noreferrer">'+tag+'</a>'
+          :'<div class="ppv">'+tag+'</div>';
+      }).join('');
+      const open=ppAllOpen||ppOpenSet.has(name);
+      more='<button class="pp-vars-toggle" type="button" aria-expanded="'+(open?'true':'false')+'"><i>▸</i>'+fmt(vars.length)+' 个变体 · 看各自单量</button>'
+        +'<div class="pp-vars"'+(open?'':' hidden')+'>'+rows+'</div>';
+    }
+    const openCls=(vars.length>1&&(ppAllOpen||ppOpenSet.has(name)))?' open':'';
+    const inner=(p.permalink
+      ?'<a class="pp-hit" href="'+escHtml(p.permalink)+'" target="_blank" rel="noreferrer">'+img+body+'</a>'
+      :'<div class="pp-hit">'+img+body+'</div>');
+    return '<div class="pp-card'+openCls+'" data-series="'+escHtml(name)+'">'+inner+more+'</div>';
   }).join('');
   box.hidden=false;
   box.innerHTML='<div class="pp-head"><h3>系列出单统计<span class="pp-count">'+fmt(list.length)+' 个系列'+(useSeries?' · 合并 '+fmt(listingTotal)+' 个 Listing':'')+'</span></h3>'
+    +(variantCards?'<button class="pp-expand" id="ppExpandAll" type="button">'+(ppAllOpen?'收起全部变体':'展开全部变体')+'</button>':'')
     +'<p>按<b>型号</b>汇总所选区间：同型号的不同颜色 / 变体合并成一条，有效 <b>'+fmt(validUnits)+'</b> 件'+(deadUnits?(' · 取消 / 退款 <b>'+fmt(deadUnits)+'</b> 件'):'')
-    +' · 型号由标题自动识别（U3 / BW06 / HG04L…），认不出的归「未识别型号」；广告总额只从页面总利润中扣除，不分摊到系列 · 点卡片可打开该系列出单最多的 Listing</p></div>'
+    +' · 型号由标题自动识别（U3 / BW06 / HG04L…），认不出的归「未识别型号」；广告总额只从页面总利润中扣除，不分摊到系列'
+    +(variantCards?' · <b>点「N 个变体」可展开看该系列各个变体（Listing）各自出了多少件 / 多少单</b>':'')+' · 点卡片可打开该系列出单最多的 Listing</p></div>'
     +'<div class="pp-grid">'+cards+'</div>';
+}
+/* 变体展开 / 收起：卡片是重渲染的，所以用事件委托挂在不会变的 #profitProducts 上 */
+function bindProfitVariantToggle(){
+  const box=$('#profitProducts');if(!box||box.dataset.varsBound)return;
+  box.dataset.varsBound='1';
+  box.addEventListener('click',e=>{
+    const btn=e.target.closest('.pp-vars-toggle');
+    if(btn){
+      e.preventDefault();e.stopPropagation();
+      const card=btn.closest('.pp-card'),wrap=card.querySelector('.pp-vars');
+      const open=!card.classList.contains('open');
+      card.classList.toggle('open',open);
+      if(wrap)wrap.hidden=!open;
+      btn.setAttribute('aria-expanded',open?'true':'false');
+      const nm=card.dataset.series||'';
+      if(open)ppOpenSet.add(nm);else ppOpenSet.delete(nm);
+      return;
+    }
+    const all=e.target.closest('#ppExpandAll');
+    if(all){
+      e.preventDefault();e.stopPropagation();
+      ppAllOpen=!ppAllOpen;
+      ppOpenSet.clear();
+      all.textContent=ppAllOpen?'收起全部变体':'展开全部变体';
+      box.querySelectorAll('.pp-card').forEach(c=>{
+        const has=c.querySelector('.pp-vars');if(!has)return;
+        c.classList.toggle('open',ppAllOpen);
+        has.hidden=!ppAllOpen;
+        const b=c.querySelector('.pp-vars-toggle');
+        if(b)b.setAttribute('aria-expanded',ppAllOpen?'true':'false');
+      });
+    }
+  });
 }
 /* 「近一年」一次要跑好几分钟，这期间用户很可能又点了「近 30 天」。
    两个请求同时跑，先回来的先渲染、后回来的把新结果盖掉 —— 屏幕上就成了「选的是 30 天、显示的是全年」。
@@ -4691,6 +4777,7 @@ function init() {
   bindMlEvents();
   bindAccountEvents();
   bindProfitEvents();
+  bindProfitVariantToggle();
   bindSalesEvents();
   bindListingEvents();
   bindAdsEvents();
