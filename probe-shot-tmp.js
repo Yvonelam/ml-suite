@@ -1,8 +1,8 @@
-/* 临时：截利润页顶部看按钮是否只剩一个（跑完即删） */
+/* 临时：切到「Listing 成本与头程」看表格内容（跑完即删） */
 'use strict';
 const { spawn } = require('child_process');
 const http = require('http'), fs = require('fs'), path = require('path');
-const DBG = 9421, HOST = 'http://127.0.0.1:3000';
+const DBG = 9423, HOST = 'http://127.0.0.1:3000';
 const dev = JSON.parse(fs.readFileSync(path.join(__dirname, 'auth-data/dev-login.json'), 'utf8'));
 const B = ['C:/Program Files/Google/Chrome/Application/chrome.exe'].filter(p => { try { return fs.existsSync(p); } catch (e) { return false; } });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -15,7 +15,7 @@ const login = () => new Promise((res, rej) => {
 });
 (async () => {
   const ck = await login();
-  const dir = require('./cdp-tmp').profileDir('ml-shot-profit-');
+  const dir = require('./cdp-tmp').profileDir('ml-shot-costs-');
   const child = spawn(B[0], ['--headless=new', '--remote-debugging-port=' + DBG, '--no-first-run', '--no-proxy-server', '--hide-scrollbars', '--window-size=1560,1100', '--user-data-dir=' + dir, 'about:blank'], { stdio: 'ignore' });
   let ws = null, id = 0; const pending = new Map();
   const send = (m, p = {}) => { const n = ++id; ws.send(JSON.stringify({ id: n, method: m, params: p })); return new Promise((res, rej) => { pending.set(n, { res, rej }); setTimeout(() => { if (pending.has(n)) { pending.delete(n); rej(new Error(m + ' timeout')); } }, 90000); }); };
@@ -33,18 +33,16 @@ const login = () => new Promise((res, rej) => {
     await send('Page.navigate', { url: HOST + '/index.html#profit' });
     for (let i = 0; i < 60; i++) { await sleep(300); if (await ev('document.title||""')) break; }
     for (let i = 0; i < 40; i++) { await ev("(function(){var a=document.querySelector('nav a[data-go=\"profit\"]');if(a)a.click();var s=document.getElementById('splash');if(s)s.style.setProperty('display','none','important');return true})()"); await sleep(300); if (await ev("(function(){var v=document.getElementById('v-profit');return !!v&&getComputedStyle(v).display!=='none'})()")) break; }
-    await sleep(1200);
+    await ev("(function(){var b=document.querySelector('#profitSubTabs button[data-p=\"costs\"]');if(b)b.click();return true})()");
+    await sleep(2500);
     const info = await ev(`(function(){
-      return {
-        calcOld: !!document.getElementById('profitCalculate'),
-        intro: !!document.querySelector('.profit-intro'),
-        calcListings: !!document.getElementById('profitCalcListings'),
-        apply: (document.getElementById('profitOrderApply')||{}).textContent||'',
-        btns: [].slice.call(document.querySelectorAll('#v-profit .card, #v-profit .tabs, #v-profit .profit-toolbar')).map(function(x){return x.innerText.slice(0,60).replace(/\\n/g,' | ')})
-      };})()`);
+      var rows=[].slice.call(document.querySelectorAll('#profitRows tr')).slice(0,3).map(function(r){return r.innerText.replace(/\\n/g,' | ').slice(0,120)});
+      var cell=[].slice.call(document.querySelectorAll('#profitRows td')).map(function(c){return c.innerText}).filter(function(t){return /deprecated/i.test(t)});
+      return { rows: rows, weird: cell.slice(0,3), titleCount: document.querySelectorAll('#profitRows .profit-product').length };
+    })()`);
     console.log(JSON.stringify(info, null, 1));
     const sh = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
-    const f = path.join(__dirname, 'probe-out', 'profit-top.png');
+    const f = path.join(__dirname, 'probe-out', 'profit-costs.png');
     fs.mkdirSync(path.dirname(f), { recursive: true });
     fs.writeFileSync(f, Buffer.from(sh.data, 'base64'));
     console.log(f);
