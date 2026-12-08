@@ -895,7 +895,7 @@ async function mlItemTitles(ids) {
   const uniq = [...new Set((ids || []).filter(Boolean).map(String))].slice(0, 20);
   if (!uniq.length) return {};
   try {
-    const d = await mlRequest(`/items?ids=${uniq.join(',')}&attributes=id,title,permalink`);
+    const d = await mlRequest(`/items?ids=${uniq.join(',')}`);
     const map = {};
     for (const row of (Array.isArray(d) ? d : [])) {
       if (row && row.body && row.body.id) map[String(row.body.id)] = { title: row.body.title || '', permalink: row.body.permalink || '' };
@@ -912,7 +912,7 @@ async function mlItemInfo(ids) {
   for (let i = 0; i < uniq.length; i += 20) {
     const batch = uniq.slice(i, i + 20);
     try {
-      const d = await mlRequest(`/items?ids=${batch.join(',')}&attributes=id,title,thumbnail,permalink`);
+      const d = await mlRequest(`/items?ids=${batch.join(',')}`);
       for (const row of (Array.isArray(d) ? d : [])) {
         const b = row && row.body;
         if (b && b.id) map[String(b.id)] = { title: b.title || '', thumbnail: b.thumbnail || '', permalink: b.permalink || '' };
@@ -930,7 +930,7 @@ async function mlItemSkus(ids) {
   for (let i = 0; i < uniq.length; i += 20) {
     const batch = uniq.slice(i, i + 20);
     try {
-      const d = await mlRequest(`/items?ids=${batch.join(',')}&attributes=id,attributes`);
+      const d = await mlRequest(`/items?ids=${batch.join(',')}`);
       for (const row of (Array.isArray(d) ? d : [])) {
         const b = row && row.body;
         if (!b || !b.id) continue;
@@ -2015,20 +2015,6 @@ app.get('/api/ml/profit/listings', async (req, res) => {
   if (!mlConfigured(cfg)) return res.json({ ok:false, needConfig:true, message:'尚未配置美客多 API 凭证' });
   if (!mlAuthorized(cfg)) return res.json({ ok:false, needAuth:true, message:'请先完成美客多账号授权' });
   try {
-
-    // TEMP-DIAG：逐个上游试，看谁在报 deprecated
-    if (req.query.diag === '1') {
-      const out = {};
-      const uu = await mlUser();
-      const tryIt = async (k, p) => { try { const r = await mlRequest(p); out[k] = { ok: true, kind: Array.isArray(r) ? 'array' : typeof r }; } catch (e) { out[k] = { ok: false, err: e.message, status: e.status || 0 }; } };
-      await tryIt('items_search', '/users/' + uu.id + '/items/search?status=active&limit=5');
-      await tryIt('items_search_scan', '/users/' + uu.id + '/items/search?search_type=scan&status=active&limit=5');
-      await tryIt('items_multi', '/items?ids=MLB6661810466&attributes=id,title,status');
-      await tryIt('listing_prices', '/sites/MLB/listing_prices?price=100&currency_id=BRL&listing_type_id=gold_special');
-      await tryIt('ship_cost', '/users/' + uu.id + '/shipping_options/cost?item_id=MLB6661810466');
-      await tryIt('item_single', '/items/MLB6661810466'); await tryIt('items_multiget_v1', '/items?ids=MLB6661810466,MLB6661810467'); await tryIt('item_single_attr', '/items/MLB6661810466?attributes=id,title'); await tryIt('items_multi_attr', '/items?ids=MLB6661810466,MLB6661810467&attributes=id,title'); await tryIt('item_single_attr2', '/items/MLB6661810466?attributes=id,attributes'); await tryIt('ship_item', '/items/MLB6661810466/shipping_options'); await tryIt('ship_zip', '/items/MLB6661810466/shipping_options?zip_code=01310-100'); await tryIt('ship_zip2', '/items/MLB6661810466/shipping_options?zip_code=01310100&quantity=1'); await tryIt('ship_sites', '/sites/MLB/shipping_options?item_id=MLB6661810466'); await tryIt('ship_opt_cost', '/shipping_options/cost?item_id=MLB6661810466'); await tryIt('ship_zip_full', '/items/MLB6661810466/shipping_options?zip_code=01310-100&quantity=1'); await tryIt('me', '/users/me');
-      return res.json({ ok: true, out });
-    }
     const u = await mlUser(), key = `${auth.currentUserId()}|${u.id}`, cached = profitCache.get(key);
     if (!req.query.refresh && cached && Date.now() - cached.at < 300000) return res.json({ ...cached.data, cached:true });
     const ids=[]; let offset=0, total=0;
@@ -2040,7 +2026,7 @@ app.get('/api/ml/profit/listings', async (req, res) => {
     const items=[];
     for(let i=0;i<ids.length;i+=20){
       const batch=ids.slice(i,i+20); if(!batch.length)continue;
-      const d=await mlRequest(`/items?ids=${batch.join(',')}&attributes=id,title,permalink,thumbnail,price,currency_id,site_id,category_id,listing_type_id,shipping,status`);
+      const d=await mlRequest(`/items?ids=${batch.join(',')}`);
       for(const row of (Array.isArray(d)?d:[])){const b=row?.body;if(b?.id&&b.status==='active')items.push(b);}
     }
     const costs=readProfitCosts(), currencies=[...new Set(items.map(x=>x.currency_id).filter(Boolean))], rates=await getBocFxRates(currencies);
@@ -2048,13 +2034,23 @@ app.get('/api/ml/profit/listings', async (req, res) => {
     for(let i=0;i<items.length;i+=8){
       const batch=await Promise.all(items.slice(i,i+8).map(async item=>{
         const id=String(item.id), currency=item.currency_id||'', site=item.site_id||u.site_id, price=Number(item.price)||0;
-        let fee=null, feeError='', shipping=null;
+        let fee=null, feeError='', shipping=null, shippingError='';
         try { const q=new URLSearchParams({price:String(price),currency_id:currency,category_id:item.category_id||'',listing_type_id:item.listing_type_id||''}); const d=await mlRequest(`/sites/${encodeURIComponent(site)}/listing_prices?${q}`); const row=Array.isArray(d)?(d.find(x=>x.listing_type_id===item.listing_type_id)||d[0]):d; const sale=Number(row?.sale_fee_amount ?? row?.sale_fee_details?.fixed_fee ?? NaN), listing=Number(row?.listing_fee_amount||0); fee=Number.isFinite(sale)?sale+(Number.isFinite(listing)?listing:0):null; } catch(e){feeError=e.message;}
-        try { const d=await mlRequest(`/users/${encodeURIComponent(u.id)}/shipping_options/cost?item_id=${encodeURIComponent(id)}`); shipping=Number(d?.coverage?.all_country?.list_cost ?? d?.receiver?.cost ?? d?.shipping_options?.[0]?.cost ?? d?.shipping_fee); if(!Number.isFinite(shipping))shipping=null; } catch {}
-        return {id,title:item.title||`商品 ${id}`,permalink:item.permalink||'',thumbnail:item.thumbnail||'',price,currency,site,fee,feeError,shipping,fxRate:Number(rates[currency]?.localPerCny||0),fxCnyPer100:Number(rates[currency]?.cnyPer100||0),fxPublishedAt:rates[currency]?.publishedAt||'',fxRateType:rates[currency]?.rateType||'',fxSource:'中国银行牌价',cost:costs[id]||{costCny:'',freightCny:'',otherFee:''}};
+        /* ⚠ 2026-12 美客多下线了 `/users/{id}/shipping_options/cost`（404 "visita el Sitio de Desarrolladores"）。
+           替代品 `/items/{id}/shipping_options?zip_code=…` 必须给**目的地邮编**才有报价，而这一页是 Listing 预览，
+           没有目的地。绝不编一个邮编（比如圣保罗 01310-100）当全国均价 —— 那算出来的利润是假的。
+           所以：旧接口通了就用，不通就留空，由前端明确写「预估未含尾程运费」。 */
+        shippingError = '';
+        try {
+          const d = await mlRequest(`/users/${encodeURIComponent(u.id)}/shipping_options/cost?item_id=${encodeURIComponent(id)}`);
+          const v = Number(d?.coverage?.all_country?.list_cost ?? d?.receiver?.cost ?? d?.shipping_options?.[0]?.cost ?? d?.shipping_fee);
+          shipping = Number.isFinite(v) ? v : null;
+          if (shipping == null) shippingError = '平台未返回该 Listing 的运费预估';
+        } catch (e) { shipping = null; shippingError = '平台已下线「按 Listing 预估尾程运费」接口'; }
+        return {id,title:item.title||`商品 ${id}`,permalink:item.permalink||'',thumbnail:item.thumbnail||'',price,currency,site,fee,feeError,shipping,shippingError,fxRate:Number(rates[currency]?.localPerCny||0),fxCnyPer100:Number(rates[currency]?.cnyPer100||0),fxPublishedAt:rates[currency]?.publishedAt||'',fxRateType:rates[currency]?.rateType||'',fxSource:'中国银行牌价',cost:costs[id]||{costCny:'',freightCny:'',otherFee:''}};
       })); output.push(...batch);
     }
-    const data={ok:true,items:output,total,loaded:items.length,truncated:total>ids.length,updatedAt:Date.now()}; profitCache.set(key,{at:Date.now(),data}); res.json(data);
+    const data={ok:true,items:output,total,loaded:items.length,truncated:total>ids.length,shippingAvailable:output.some(x=>x.shipping!=null),updatedAt:Date.now()}; profitCache.set(key,{at:Date.now(),data}); res.json(data);
   } catch(e){sendMlError(res,e);}
 });
 // 利润页设置：税费估算税率（按账号存，不进仓库）
@@ -2113,7 +2109,7 @@ app.get('/api/ml/warehouse-stock', async (req,res)=>{
     }
     const all=[];
     for(let i=0;i<ids.length;i+=20){
-      const d=await mlRequest(`/items?ids=${ids.slice(i,i+20).join(',')}&attributes=id,title,permalink,thumbnail,status,shipping,inventory_id,user_product_id,variations`);
+      const d=await mlRequest(`/items?ids=${ids.slice(i,i+20).join(',')}`);
       for(const row of(Array.isArray(d)?d:[])){const item=row?.body;if(item?.id&&item.status==='active')all.push(item);}
     }
     const listings=all.filter(item=>item.shipping?.logistic_type==='fulfillment'||item.user_product_id||(item.variations||[]).some(v=>v.inventory_id||v.user_product_id));
@@ -3599,7 +3595,7 @@ app.get('/api/ml/product-quant', async (req, res) => {
     // 批量接口偶尔整条超时/500，会导致整张表「售价/库存全 0」且毫无提示，
     // 所以：整批失败重试一次 → 仍缺的逐个补，最后把补不全的条数报给前端。
     const meta = {};
-    const metaUrl = (list) => `/items?ids=${list.join(',')}&attributes=id,title,seller_sku,price,available_quantity,sold_quantity,permalink,thumbnail,attributes`;
+    const metaUrl = (list) => `/items?ids=${list.join(',')}`;
     const absorbItems = (d) => {
       for (const row of (Array.isArray(d) ? d : [])) {
         const b = row && row.body;

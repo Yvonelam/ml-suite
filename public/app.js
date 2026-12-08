@@ -166,6 +166,7 @@ $('#replay').onclick = splash;
 const TT = { hub: '概览', ads: '广告投放', orders: '订单管理', questions: '商品问答', claims: '退货与投诉', rank: '关键词排名', box: '箱唛裁切', profit: '产品利润', quant: '产品量化', warehouse: '平台仓库存' };
 let currentView = 'hub';
 let profitItems = [];
+let profitShippingAvailable = true;   // 平台是否还能按 Listing 给出尾程运费预估（2026-12 已下线）
 let warehouseRows = [];
 let warehouseLoading = false;
 
@@ -196,11 +197,14 @@ function renderProfitListings() {
   const list=profitItems.filter(x=>!q||x.title.toLowerCase().includes(q)||x.id.toLowerCase().includes(q));
   rows.innerHTML=list.length?list.map(x=>'<tr><td><div class="profit-product">'+(x.thumbnail?'<img src="'+escHtml(x.thumbnail)+'" alt="">':'<span class="profit-thumb">ML</span>')+'<div><a target="_blank" rel="noopener" href="'+escHtml(x.permalink)+'">'+escHtml(x.title)+'</a><small>'+escHtml(x.id)+' · '+escHtml(x.site)+'</small></div></div></td><td><input class="profit-input" type="number" min="0" step="0.01" data-field="costCny" data-id="'+escHtml(x.id)+'" value="'+escHtml(x.cost?.costCny??'')+'" placeholder="0.00"></td><td><input class="profit-input" type="number" min="0" step="0.01" data-field="freightCny" data-id="'+escHtml(x.id)+'" value="'+escHtml(x.cost?.freightCny??'')+'" placeholder="0.00"></td></tr>').join(''):'<tr><td colspan="3" class="empty">'+(profitItems.length?'没有匹配的商品':'当前账户没有读取到在售 Listing')+'</td></tr>';
   const costCnt=$('#profitCostCnt');if(costCnt){costCnt.textContent=String(profitItems.length);costCnt.hidden=!profitItems.length;}
-  $('#profitStatus').textContent=profitItems.length?'已加载 '+profitItems.length+' 个在售 Listing。请填写人民币产品成本与头程，并保存到当前账户。':'暂时没有可显示的 Listing。';
+  $('#profitStatus').textContent=profitItems.length
+    ? ('已加载 '+profitItems.length+' 个在售 Listing。请填写人民币产品成本与头程，并保存到当前账户。'
+       + (profitShippingAvailable?'':'（美客多已下线「按 Listing 预估尾程运费」，这里的预估只看佣金与成本；真实运费看「按订单计算利润」）'))
+    : '暂时没有可显示的 Listing。';
 }
 async function loadProfitListings(refresh=false) {
   const status=$('#profitStatus');if(!status)return;status.textContent='正在同步当前账户的在售 Listing…';
-  try { const d=await mlGet('/api/ml/profit/listings'+(refresh?'?refresh=1':''));profitItems=d.items||[];const rates=profitItems.filter(x=>x.fxCnyPer100),quote=rates.map(x=>x.fxPublishedAt).filter(Boolean).sort().at(-1);$('#profitFxNote').textContent=rates.length?'汇率：中国银行现汇卖出价（无现汇牌价时用中行折算价，人民币/100当地币）'+(quote?' · 牌价 '+quote:''):'中国银行暂无在售币种牌价，相关利润待核对。';renderProfitListings(); }
+  try { const d=await mlGet('/api/ml/profit/listings'+(refresh?'?refresh=1':''));profitItems=d.items||[];profitShippingAvailable=d.shippingAvailable!==false;const rates=profitItems.filter(x=>x.fxCnyPer100),quote=rates.map(x=>x.fxPublishedAt).filter(Boolean).sort().at(-1);$('#profitFxNote').textContent=rates.length?'汇率：中国银行现汇卖出价（无现汇牌价时用中行折算价，人民币/100当地币）'+(quote?' · 牌价 '+quote:''):'中国银行暂无在售币种牌价，相关利润待核对。';renderProfitListings(); }
   catch(e){profitItems=[];status.textContent=e.message;$('#profitRows').innerHTML='<tr><td colspan="3" class="empty">'+escHtml(e.message)+'</td></tr>';}
 }
 function renderWarehouseStock(){
