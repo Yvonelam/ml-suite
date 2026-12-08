@@ -813,18 +813,62 @@ app.get('/api/ml/buyers', async (req, res) => {
 });
 
 // 该买家在本店的下单情况（售后/售前判断是不是老客，点开才拉，别进列表就刷）
+/* 买家在本店下过几单 —— 单个查 + 批量查共用同一份缓存。
+   ⚠ 口径：只统计「本店」的订单（seller=自己）。买家在别家买过这里看不到，
+     所以文案只能说「本店 0 笔」，不能说成「没买过东西」。
+   ⚠ ML 没有「买家维度批量」接口，一个买家就是一次 /orders/search。所以批量要：
+     并发限 3（限流 429 会把整页拖死）、结果按账号缓存 10 分钟（翻页/重渲染不再打接口）。 */
+const BUYER_ORDERS_TTL = 10 * 60 * 1000;
+const buyerOrdersCache = new Map();   // `${accountId}:${buyerId}` -> { at, data }
+async function buyerOrdersOf(u, buyerId, fresh) {
+  const key = auth.currentUserId() + ':' + buyerId;
+  if (!fresh) {
+    const hit = buyerOrdersCache.get(key);
+    if (hit && Date.now() - hit.at < BUYER_ORDERS_TTL) return hit.data;
+  }
+  const d = await mlRequest(`/orders/search?seller=${u.id}&buyer=${encodeURIComponent(buyerId)}&sort=date_desc&limit=1`);
+  const last = (d && d.results && d.results[0]) || null;
+  const data = {
+    total: (d && d.paging && d.paging.total) || 0,
+    lastOrderId: last ? String(last.id) : '',
+    lastOrderDate: (last && (last.date_closed || last.date_created)) || '',
+    lastStatus: (last && last.status) || '',
+  };
+  buyerOrdersCache.set(key, { at: Date.now(), data });
+  if (buyerOrdersCache.size > 5000) {
+    const now = Date.now();
+    for (const [k, v] of buyerOrdersCache) if (now - v.at > BUYER_ORDERS_TTL) buyerOrdersCache.delete(k);
+  }
+  return data;
+}
+
+// 批量（问答 / 售后的买家行直接一次查完，省得一个个点）
+// 单个买家失败不整体报错：回 { error }，前端显示「查询失败」，绝不能显示成「0 笔」
+app.get('/api/ml/buyers/orders', async (req, res) => {
+  try {
+    const ids = [...new Set(String(req.query.ids || '').split(',').map(s => s.trim()).filter(Boolean))].slice(0, 30);
+    if (!ids.length) return res.json({ ok: true, results: {} });
+    const u = await mlUser();
+    const fresh = req.query.fresh === '1';
+    const results = {};
+    let i = 0;
+    const worker = async () => {
+      while (i < ids.length) {
+        const id = ids[i++];
+        try { results[id] = { ok: true, ...(await buyerOrdersOf(u, id, fresh)) }; }
+        catch (e) { results[id] = { ok: false, error: e.message || '查询失败' }; }
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    res.json({ ok: true, results });
+  } catch (e) { sendMlError(res, e); }
+});
+
 app.get('/api/ml/buyers/:id/orders', async (req, res) => {
   try {
     const u = await mlUser();
-    const d = await mlRequest(`/orders/search?seller=${u.id}&buyer=${encodeURIComponent(req.params.id)}&sort=date_desc&limit=1`);
-    const total = (d && d.paging && d.paging.total) || 0;
-    const last = (d && d.results && d.results[0]) || null;
-    res.json({
-      ok: true, id: String(req.params.id), total,
-      lastOrderId: last ? String(last.id) : '',
-      lastOrderDate: (last && (last.date_closed || last.date_created)) || '',
-      lastStatus: (last && last.status) || '',
-    });
+    const d = await buyerOrdersOf(u, req.params.id, req.query.fresh === '1');
+    res.json({ ok: true, id: String(req.params.id), ...d });
   } catch (e) { sendMlError(res, e); }
 });
 

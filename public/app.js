@@ -3644,19 +3644,63 @@ function buyerLoc(b) {
   if (parts.length) return parts.join(' · ');
   return cc ? cc : '';
 }
-/* 该买家在本店下过几单 —— 点开才查，避免一进列表就打一批订单接口 */
+/* 该买家在本店下过几单 —— 单个查（点按钮时）和批量查（列表渲染后自动填）共用一套文案 */
+function buyerOrderLabel(d) {
+  if (!d || d.ok === false) return '查询失败';
+  const n = Number(d.total) || 0;
+  if (!n) return '本店 0 笔';
+  return '本店 ' + n + ' 笔' + (d.lastOrderDate ? ' · 最近 ' + fmtDate(d.lastOrderDate) : '');
+}
+function paintBuyerOrderBtn(btn, d) {
+  btn.textContent = buyerOrderLabel(d);
+  btn.classList.toggle('bo-hit', !!(d && d.ok !== false && d.total > 0));
+  btn.classList.toggle('bo-miss', !!(d && d.ok !== false && !d.total));
+  btn.classList.toggle('bo-err', !!(d && d.ok === false));
+  if (d && d.lastOrderId) btn.title = '最近订单 ' + d.lastOrderId + '（只统计本店订单，在别家买的看不到）';
+  else if (d && d.ok !== false) btn.title = '只统计本店订单；买家在别家买过的这里看不到';
+  btn.disabled = false;
+}
 async function showBuyerOrders(buyerId, btn) {
   if (!buyerId) { toast('这条记录没有买家 ID', 'err'); return; }
   const old = btn.textContent;
   btn.disabled = true; btn.textContent = '查询中…';
   try {
-    const d = await mlGet('/api/ml/buyers/' + encodeURIComponent(buyerId) + '/orders');
-    btn.textContent = d.total ? ('本店下单 ' + d.total + ' 笔 · 最近 ' + fmtDate(d.lastOrderDate)) : '本店还没有下过单';
-    if (d.lastOrderId) btn.title = '最近订单 ' + d.lastOrderId;
+    const d = await mlGet('/api/ml/buyers/' + encodeURIComponent(buyerId) + '/orders?fresh=1');
+    paintBuyerOrderBtn(btn, d);
   } catch (e) {
     btn.disabled = false; btn.textContent = old;
     const p = e.payload || {};
     toast('❌ 查询买家订单失败：' + (p.error || e.message), 'err');
+  }
+}
+/* 列表渲染后自动把这一屏买家的下单情况一次查回来 —— 一个一个点是没法用的。
+   服务端并发 3 + 缓存 10 分钟，所以翻页回来基本是瞬间。 */
+async function autoFillBuyerOrders(root) {
+  const btns = [...root.querySelectorAll('button[data-qbuyer],button[data-cbuyer]')];
+  if (!btns.length) return;
+  const ids = [...new Set(btns.map(b => b.dataset.qbuyer || b.dataset.cbuyer).filter(Boolean))];
+  btns.forEach(b => { b.classList.add('bo-wait'); b.title = '正在查本店订单…'; });
+  let results = {};
+  try {
+    for (let i = 0; i < ids.length; i += 20) {
+      const d = await mlGet('/api/ml/buyers/orders?ids=' + ids.slice(i, i + 20).join(','));
+      results = { ...results, ...((d && d.results) || {}) };
+    }
+  } catch { /* 拿不到就保持「看下单情况」，不误导成 0 笔 */ }
+  let hit = 0, miss = 0, sum = 0;
+  btns.forEach(b => {
+    const id = b.dataset.qbuyer || b.dataset.cbuyer;
+    const d = results[id];
+    b.classList.remove('bo-wait');
+    if (!d) { b.title = '点击查询本店订单'; return; }
+    paintBuyerOrderBtn(b, d);
+    if (d.ok !== false) { if (d.total > 0) { hit++; sum += Number(d.total) || 0; } else miss++; }
+  });
+  const bar = root.querySelector('.qwho-sum');
+  if (bar && (hit + miss)) {
+    bar.innerHTML = '本页 ' + (hit + miss) + ' 位买家 · <b>' + hit + '</b> 位在本店下过单'
+      + (sum ? '（共 ' + sum + ' 笔）' : '') + (miss ? ' · ' + miss + ' 位没有' : '');
+    bar.style.display = '';
   }
 }
 /* 删除提问：美客多支持卖家删自己商品下的提问，但**不可撤销**，买家那边也会一起消失 */
@@ -3717,7 +3761,7 @@ function renderQuestions(d, buyers = {}) {
   }).join('');
   const pages = Math.max(1, Math.ceil(questionView.total / questionView.limit));
   const cur = Math.floor(questionView.offset / questionView.limit) + 1;
-  body.innerHTML = demoBar + '<div class="qlist">' + cards + '</div>' + (d.demo ? '' : pagerHtml(cur, pages));
+  body.innerHTML = demoBar + '<div class="qwho-sum" style="display:none"></div>' + '<div class="qlist">' + cards + '</div>' + (d.demo ? '' : pagerHtml(cur, pages));
 
   body.querySelectorAll('textarea[data-ta]').forEach(ta => {
     const id = ta.dataset.ta;
@@ -3729,6 +3773,8 @@ function renderQuestions(d, buyers = {}) {
   body.querySelectorAll('button[data-send]').forEach(b => b.onclick = () => sendAnswer(b, body));
   body.querySelectorAll('button[data-qdel]').forEach(b => b.onclick = () => deleteQuestion(b.dataset.qdel, b));
   body.querySelectorAll('button[data-qbuyer]').forEach(b => b.onclick = () => showBuyerOrders(b.dataset.qbuyer, b));
+  // 渲染完就把这一屏买家的下单情况一次查回来（服务端有缓存，翻页回来是瞬时的）
+  if (!d.demo) autoFillBuyerOrders(body);
   const ex = $('#qDemoExit');
   if (ex) ex.onclick = () => { questionView.demo = false; questionView.offset = 0; loadQuestions(); };
   bindPager(body, n => { questionView.offset = n * questionView.limit; loadQuestions(); });
@@ -4149,6 +4195,7 @@ function renderClaims(d, list, buyers = {}, psList = []) {
   body.querySelectorAll('button[data-cbuyer]').forEach(b => b.onclick = () => showBuyerOrders(b.dataset.cbuyer, b));
   const ex = $('#cDemoExit');
   if (ex) ex.onclick = () => { claimView.demo = false; claimView.cat = 'todo'; loadClaims(); };
+  autoFillBuyerOrders(body);
 }
 
 /* 忽略 / 取消忽略一条纠纷（本地记录，不影响美客多数据） */
@@ -4281,6 +4328,7 @@ function renderClaimPanel(panel, d, id) {
   });
   const pcb = panel.querySelector('[data-cbuyer]');
   if (pcb) pcb.onclick = () => showBuyerOrders(pcb.dataset.cbuyer, pcb);
+  autoFillBuyerOrders(panel);   // 展开面板里的买家也自动带出下单情况
 
   const ta = panel.querySelector('textarea[data-cta]');
   if (ta) {

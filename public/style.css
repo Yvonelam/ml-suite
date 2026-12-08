@@ -375,6 +375,13 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;
 .qwho a:hover{text-decoration:underline}
 .qwho .btag{color:var(--violet);border:1px solid var(--bd2);border-radius:999px;padding:1px 7px;font-size:11px}
 .qwho .btn.sm{margin-left:auto}
+/* 自动填出来的下单结论：命中绿、没下过单灰、查询失败红 —— 别让「查不到」和「0 笔」长得一样 */
+.qwho .btn.sm.bo-hit{color:#4ade80;border-color:rgba(74,222,128,.45);background:rgba(74,222,128,.10)}
+.qwho .btn.sm.bo-miss{color:var(--mut);border-color:var(--bd);background:transparent}
+.qwho .btn.sm.bo-err{color:#f87171;border-color:rgba(248,113,113,.45);background:rgba(248,113,113,.10)}
+.qwho .btn.sm.bo-wait{opacity:.55}
+.qwho-sum{font-size:12px;color:var(--tx2);margin:0 0 10px;padding:7px 11px;border:1px solid var(--bd);border-radius:8px;background:var(--s2)}
+.qwho-sum b{color:var(--ink)}
 .ccard .qwho{margin-top:8px}
 /* 对话面板展开后，买家身份条由面板里那条负责，卡片这条先藏起来（否则两行买家信息贴在一起像重影） */
 .ccard.panel-open>.qwho{display:none}
