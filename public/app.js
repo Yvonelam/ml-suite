@@ -866,17 +866,20 @@ function bindProfitEvents(){
     }catch(err){$('#profitStatus').textContent='保存失败：'+err.message;}
     finally{button.disabled=false;button.textContent='保存成本与头程';}
   });
-  $('#profitCalculate')?.addEventListener('click',async(e)=>{
-    const button=e.currentTarget;button.disabled=true;button.textContent='正在计算…';
-    renderProfitListings();
-    const calculated=profitItems.map(x=>({item:x,profit:profitCalc(x),fx:Number(x.fxRate)||0})).filter(x=>x.profit!=null&&x.fx);
-    const totalCny=calculated.reduce((sum,x)=>sum+x.profit/x.fx,0),margin=calculated.length?calculated.reduce((sum,x)=>sum+(x.profit/x.fx)/(Number(x.item.price)/x.fx)*100,0)/calculated.length:0;
-    const result=$('#profitResult');result.hidden=false;
-    result.innerHTML='<div class="profit-result-card"><small>成功计算</small><b>'+calculated.length+' / '+profitItems.length+' 个 Listing</b></div><div class="profit-result-card"><small>预估总利润（折合人民币）</small><b class="'+(totalCny<0?'negative':'')+'">'+(calculated.length?escHtml(money(totalCny,'CNY')):'—')+'</b></div><div class="profit-result-card"><small>平均 Listing 利润率</small><b>'+(calculated.length?margin.toFixed(1)+'%':'—')+'</b></div><p>未计入结果的 Listing 缺少成本、头程、汇率、平台费或运费数据；请补齐后再次计算。</p>';
-    $('#profitStatus').textContent='Listing 预估已计算；正在更新所选日期的订单利润。';
-    await loadProfitOrders(true);
-    button.disabled=false;button.textContent='计算利润';
-    if(typeof toast==='function')toast('Listing 与订单利润已更新，金额按人民币显示');
+  /* 「重算预估」只做 Listing 维度的试算（成本/头程/汇率/平台费凑齐的才出数），
+     不再顺手把订单利润也重查一遍 —— 那件事归「查询并计算」，以前两个按钮干同一件事。 */
+  $('#profitCalcListings')?.addEventListener('click',(e)=>{
+    const button=e.currentTarget;button.disabled=true;
+    try{
+      renderProfitListings();
+      const calculated=profitItems.map(x=>({item:x,profit:profitCalc(x),fx:Number(x.fxRate)||0})).filter(x=>x.profit!=null&&x.fx);
+      const totalCny=calculated.reduce((sum,x)=>sum+x.profit/x.fx,0),margin=calculated.length?calculated.reduce((sum,x)=>sum+(x.profit/x.fx)/(Number(x.item.price)/x.fx)*100,0)/calculated.length:0;
+      const result=$('#profitResult');result.hidden=false;
+      result.innerHTML='<div class="profit-result-card"><small>成功计算</small><b>'+calculated.length+' / '+profitItems.length+' 个 Listing</b></div><div class="profit-result-card"><small>预估总利润（折合人民币）</small><b class="'+(totalCny<0?'negative':'')+'">'+(calculated.length?escHtml(money(totalCny,'CNY')):'—')+'</b></div><div class="profit-result-card"><small>平均 Listing 利润率</small><b>'+(calculated.length?margin.toFixed(1)+'%':'—')+'</b></div><p>未计入结果的 Listing 缺少成本、头程、汇率、平台费或运费数据；请补齐后再次计算。订单维度的利润请到「按订单计算利润」查询。</p>';
+      $('#profitStatus').textContent='Listing 预估已重算（只算成本与头程，不查订单）。';
+      if(typeof toast==='function')toast('Listing 预估已更新');
+    }catch(err){$('#profitStatus').textContent='计算失败：'+err.message;}
+    finally{button.disabled=false;}
   });
   $('#profitRows')?.addEventListener('change',async e=>{const input=e.target.closest('.profit-input');if(!input)return;const x=profitItems.find(v=>v.id===input.dataset.id);if(!x)return;const field=input.dataset.field,val=input.value===''?'':Number(input.value);if(val!==''&&(!Number.isFinite(val)||val<0)){input.value='';return;}
     x.cost=x.cost||{costCny:'',freightCny:'',otherFee:''};x.cost[field]=val;renderProfitListings();

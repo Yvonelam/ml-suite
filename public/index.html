@@ -9,7 +9,7 @@
 <link rel="icon" href="favicon-16.png" type="image/png" sizes="16x16">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#09090b">
-<link rel="stylesheet" href="style.css?v=85">
+<link rel="stylesheet" href="style.css?v=86">
 <!-- 主题层：F 柔雾玻璃是最底层材质，G 彩色毛玻璃 / H 典藏金都建立在它之上，三张表按顺序加载；disabled 即可整层关掉 -->
 <link rel="stylesheet" href="theme-mist.css?v=2" id="themeMist">
 <link rel="stylesheet" href="theme-color.css?v=5" id="themeColor">
@@ -164,7 +164,6 @@
 
     <section class="view" id="v-profit">
       <div class="ph2"><h1>产品利润</h1><p>Listing 成本页只需填写产品成本与头程；平台佣金、订单运费和利润在利润明细中查看。</p></div>
-      <div class="card pad profit-intro"><div><b>利润计算</b><p>产品成本与头程由你按 Listing 填写并保存；订单平台佣金和对应 Shipment 运费按美客多数据核算。</p></div><div class="profit-actions"><button class="btn y" id="profitCalculate" type="button">计算利润</button></div></div>
       <div class="tabs" id="profitSubTabs"><button data-p="orders" class="on" type="button">按订单计算利润</button><button data-p="costs" type="button">Listing 成本与头程 <span class="cnt" id="profitCostCnt" hidden>0</span></button></div>
       <div class="panel" id="profitPanelOrders">
       <div class="card pad profit-order-card">
@@ -187,7 +186,7 @@
         <p class="profit-disclaimer"><b>取消 / 退款单照样列出来</b>（行首带「已取消」徽章、整行置灰），只是不计入利润合计 —— 后台看到的售出件数就是<b>含取消单</b>的口径。订单按平台 <code>paging.total</code> <b>全量抓取</b>，不再有 500 条上限；单量过大时自动按天切片，避开接口 offset 上限。一笔订单买多件（同一 Listing 数量 &gt; 1）按件数计；一笔订单买多个不同商品时，该单会被拆成多行，<b>运费按实售价比例分摊，摊完加总恒等于整单运费，不会重复扣</b>。尾程运费或平台佣金缺失时该行标记为待核对，不会按 0 计入利润。税费单独占一列并计入利润：平台返回 <code>order.taxes.amount</code> 有数字就用平台值；巴西站目前平台不代扣税（<code>order.taxes</code> 为空），按<b>订单收入 × 上方税率</b>估算（默认 8%，可在上方输入框修改；鼠标停在税费上也能看到说明），避免利润被算高。收入与费用的巴币值来自平台原始数据，成本与利润用中国银行最新牌价折成人民币，因此同一行里<b>不能直接相减</b>。所选期间广告总额从美客多 Product Ads 广告组读取，按中国银行最新牌价折算成人民币后仅从整体利润中扣除，不分摊至 Listing 或逐单明细。广告指标最多查询 90 天；接口不可用或中行牌价缺失时会明确标记，净利润显示待核对。最终结算以美客多账单核对。</p>
       </div></div>
       <div class="panel" id="profitPanelCosts" hidden>
-      <div class="sales-filter profit-toolbar"><input id="profitSearch" class="profit-search" placeholder="搜索商品名称或 Listing ID"><span id="profitFxNote" class="profit-note">成本换算：等待中国银行牌价</span><div class="profit-actions" style="margin-left:auto"><button class="btn" id="profitRefresh" type="button">刷新商品列表</button><button class="btn y" id="profitSave" type="button">保存成本与头程</button></div></div>
+      <div class="sales-filter profit-toolbar"><input id="profitSearch" class="profit-search" placeholder="搜索商品名称或 Listing ID"><span id="profitFxNote" class="profit-note">成本换算：等待中国银行牌价</span><div class="profit-actions" style="margin-left:auto"><button class="btn" id="profitRefresh" type="button">刷新商品列表</button><button class="btn" id="profitCalcListings" type="button">重算预估</button><button class="btn y" id="profitSave" type="button">保存成本与头程</button></div></div>
       <div class="card pad" id="profitStatus">正在加载商品…</div>
       <div class="profit-result" id="profitResult" aria-live="polite" hidden></div>
       <div class="card pad profit-table-wrap"><table class="profit-table"><thead><tr><th>商品 / Listing</th><th>产品成本（人民币）</th><th>头程（人民币）</th></tr></thead><tbody id="profitRows"><tr><td colspan="3" class="empty">正在加载…</td></tr></tbody></table></div>
@@ -719,7 +718,7 @@
   <button class="theme-item" data-t="gold" type="button" role="menuitem"><span class="dot d-gold"></span><span class="nm"><b>典藏金</b><small>暖金天光 · 层叠山脊 · 细金描边</small></span><span class="ck">✓</span></button>
   <button class="theme-item" data-t="motion" type="button" role="menuitem"><span class="dot d-motion"></span><span class="nm"><b>动态玻璃</b><small>动态渐变 · 流动波纹 · 通透玻璃</small></span><span class="ck">✓</span></button>
 </div>
-<script src="app.js?v=90"></script>
+<script src="app.js?v=91"></script>
 <script src="profit-report.js?v=10"></script>
 </body>
 </html>
