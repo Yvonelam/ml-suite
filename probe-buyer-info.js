@@ -103,11 +103,14 @@ const ok = (c, label, extra) => { if (c) { pass++; console.log('  ✓ ' + label)
         return { ratio: +(((Math.max(L1,L2)+0.05)/(Math.min(L1,L2)+0.05)).toFixed(2)), color: getComputedStyle(b).color };
       })()`);
       ok(dc && dc.ratio >= 4.5, '「删除提问」按钮文字对比度 ≥ 4.5:1（不可撤销的动作不能被看成灰字）', dc);
-      // 懒加载订单数：点一下「看下单情况」（只读接口）
+      // 下单结论：2026-12-08 起改成本店 N 笔 / 本店 0 笔，并且列表渲染时就自动填好了
+      // （点一下 = fresh=1 强制刷新，结论应当保持不变）
+      const oc0 = await ev("(function(){var b=document.querySelector('#questionBody .qcard .qwho button[data-qbuyer]'); return b? b.textContent.trim():'';})()");
+      ok(/本店 \d+ 笔/.test(oc0 || ''), '列表渲染后自动带出「本店 N 笔」结论', oc0);
       await ev("(function(){var b=document.querySelector('#questionBody .qcard .qwho button[data-qbuyer]'); if(b) b.click(); return true;})()");
       await sleep(3000);
       const oc = await ev("(function(){var b=document.querySelector('#questionBody .qcard .qwho button[data-qbuyer]'); return b? b.textContent.trim():'';})()");
-      ok(/下单|没有下过单|查询中/.test(oc || ''), '点「看下单情况」后按钮变成订单结论', oc);
+      ok(/本店 \d+ 笔|查询失败/.test(oc || ''), '点「看下单情况」强制刷新后结论不变', oc);
       ok(await ev('window.__confirmCalls === 0'), '没有误触删除确认框（探针全程没点删除）', await ev('window.__confirmCalls'));
       // 「全部」tab 曾经因为传空 status 被服务端退化成 UNANSWERED，和「未回复」一模一样
       const totalNow = await ev("parseInt((document.querySelector('#questionState').innerText.match(/\\d+/)||[0])[0])");

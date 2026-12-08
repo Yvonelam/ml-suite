@@ -86,7 +86,13 @@ const ok = (c, label, extra) => { if (c) { pass++; console.log('  ✓ ' + label)
     await waitFor("typeof loadQuestions === 'function' && !!document.querySelector('#questionTabs button[data-k=\"ANSWERED\"]')", 25000);
     await ev("(function(){var s=document.getElementById('splash');if(s)s.style.setProperty('display','none','important');return true})()");
     await ev("go('questions'); true");
-    await waitFor("document.querySelectorAll('#questionBody .qcard').length > 0", 30000);
+    await waitFor("document.querySelectorAll('#questionBody .qcard').length > 0 || /共 \\d+ 条/.test(document.querySelector('#questionState').innerText||'')", 30000);
+    // 默认停在「未回复」，全都回完了就是 0 条 —— 切到「全部」拿真实卡片
+    if (!(await ev("document.querySelectorAll('#questionBody .qcard').length"))) {
+      console.log('  「未回复」为空，切到「全部」');
+      await ev("(function(){var b=document.querySelector('#questionTabs button[data-k=\\'all\\']');if(b)b.click();return true})()");
+      await waitFor("document.querySelectorAll('#questionBody .qcard').length > 0", 30000);
+    }
 
     const stat = () => ev(`(function(){
       var b=[].slice.call(document.querySelectorAll('#questionBody button[data-qbuyer]'));
