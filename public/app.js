@@ -199,7 +199,7 @@ function renderProfitListings() {
   const costCnt=$('#profitCostCnt');if(costCnt){costCnt.textContent=String(profitItems.length);costCnt.hidden=!profitItems.length;}
   $('#profitStatus').textContent=profitItems.length
     ? ('已加载 '+profitItems.length+' 个在售 Listing。请填写人民币产品成本与头程，并保存到当前账户。'
-       + (profitShippingAvailable?'':'（美客多已下线「按 Listing 预估尾程运费」，这里的预估只看佣金与成本；真实运费看「按订单计算利润」）'))
+       + (profitShippingAvailable?'':'（美客多已下线「按 Listing 预估尾程运费」，这一页的预估暂时算不出含运费的完整利润；真实运费与利润看「按订单计算利润」）'))
     : '暂时没有可显示的 Listing。';
 }
 async function loadProfitListings(refresh=false) {

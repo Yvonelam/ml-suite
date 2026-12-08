@@ -77,6 +77,19 @@ const ok = (c, label, extra) => { if (c) { pass++; console.log('  ✓ ' + label)
     await sleep(1200);
     await ev("(function(){var a=document.querySelector('nav a[data-go=\"profit\"]');if(a)a.click();})()");
     await sleep(1800);
+    /* 顶部那两个按钮曾经是重复的：「利润计算」卡片上的「计算利润」和订单区的「查询并计算」都会重跑一遍利润，
+       点了哪个都行、也都不知道点了哪个。2026-12-08 把独立那个删了，只留订单区的「查询并计算」，
+       Listing 维度的试算挪到「Listing 成本与头程」里的「重算预估」。 */
+    const btns = await ev(`(function(){
+      return {
+        old: !!document.getElementById('profitCalculate'),
+        intro: !!document.querySelector('.profit-intro'),
+        apply: !!document.getElementById('profitOrderApply'),
+        calcListings: !!document.getElementById('profitCalcListings'),
+        profitBtns: [].slice.call(document.querySelectorAll('#v-profit button')).map(function(b){return (b.textContent||'').trim()}).filter(function(t){return /计算|预估/.test(t)})
+      };})()`);
+    ok(!btns.old && !btns.intro, '旧的重复「计算利润」按钮与利润计算卡片已移除', JSON.stringify(btns));
+    ok(btns.apply && btns.calcListings, '只保留「查询并计算」+ 成本页的「重算预估」两个入口', JSON.stringify(btns.profitBtns));
     // 页面的异步初始化（汇率 / Listing 加载）会在进入视图后把日期重置成「今天」，
     // 所以不能「设完就点」——必须校验日期确实生效了再点，必要时重试。
     let rangeOk = false;
