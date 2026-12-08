@@ -890,12 +890,36 @@ async function mlUser() {
 // CBT 不是真实站点（它可能同时卖 MX/BR/AR），取真实站点时要把 CBT 忽略掉
 function mlEffectiveSite(v) { const s = String(v || '').toUpperCase(); return (s && s !== 'CBT') ? s : ''; }
 
+/* ⚠ 2026-12：美客多把 `/items?ids=a,b,c…` 多选判成了 deprecated ——
+   一次 20 个 id 必 403（"Resource deprecated - client no longer allowed to consume this resource"），
+   而 1~2 个偶尔还能过，正是最难排查的那种（症状：产品利润的成本页整张表空白、仓库存全 0）。
+   单品 GET `/items/{id}` 一切正常，所以这里统一走单品 + 并发 5，
+   返回结构仍按多选的老样子 `[{ code, body }]`，调用方一行都不用改。
+   单条失败只少一条，不会让整批归零。 */
+async function mlItemsBatch(ids, concurrency = 5) {
+  const uniq = [...new Set((ids || []).filter(Boolean).map(String))];
+  if (!uniq.length) return [];
+  const out = [];
+  let i = 0;
+  const worker = async () => {
+    while (i < uniq.length) {
+      const id = uniq[i++];
+      try {
+        const body = await mlRequest(`/items/${encodeURIComponent(id)}`);
+        if (body && body.id) out.push({ code: 200, body });
+      } catch (e) { /* 单个失败跳过 */ }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, uniq.length) }, worker));
+  return out;
+}
+
 // 批量取商品标题（用于订单/问答展示）
 async function mlItemTitles(ids) {
   const uniq = [...new Set((ids || []).filter(Boolean).map(String))].slice(0, 20);
   if (!uniq.length) return {};
   try {
-    const d = await mlRequest(`/items?ids=${uniq.join(',')}`);
+    const d = await mlItemsBatch(uniq);
     const map = {};
     for (const row of (Array.isArray(d) ? d : [])) {
       if (row && row.body && row.body.id) map[String(row.body.id)] = { title: row.body.title || '', permalink: row.body.permalink || '' };
@@ -912,7 +936,7 @@ async function mlItemInfo(ids) {
   for (let i = 0; i < uniq.length; i += 20) {
     const batch = uniq.slice(i, i + 20);
     try {
-      const d = await mlRequest(`/items?ids=${batch.join(',')}`);
+      const d = await mlItemsBatch(batch);
       for (const row of (Array.isArray(d) ? d : [])) {
         const b = row && row.body;
         if (b && b.id) map[String(b.id)] = { title: b.title || '', thumbnail: b.thumbnail || '', permalink: b.permalink || '' };
@@ -930,7 +954,7 @@ async function mlItemSkus(ids) {
   for (let i = 0; i < uniq.length; i += 20) {
     const batch = uniq.slice(i, i + 20);
     try {
-      const d = await mlRequest(`/items?ids=${batch.join(',')}`);
+      const d = await mlItemsBatch(batch);
       for (const row of (Array.isArray(d) ? d : [])) {
         const b = row && row.body;
         if (!b || !b.id) continue;
@@ -2026,7 +2050,7 @@ app.get('/api/ml/profit/listings', async (req, res) => {
     const items=[];
     for(let i=0;i<ids.length;i+=20){
       const batch=ids.slice(i,i+20); if(!batch.length)continue;
-      const d=await mlRequest(`/items?ids=${batch.join(',')}`);
+      const d=await mlItemsBatch(batch);
       for(const row of (Array.isArray(d)?d:[])){const b=row?.body;if(b?.id&&b.status==='active')items.push(b);}
     }
     const costs=readProfitCosts(), currencies=[...new Set(items.map(x=>x.currency_id).filter(Boolean))], rates=await getBocFxRates(currencies);
@@ -2109,7 +2133,7 @@ app.get('/api/ml/warehouse-stock', async (req,res)=>{
     }
     const all=[];
     for(let i=0;i<ids.length;i+=20){
-      const d=await mlRequest(`/items?ids=${ids.slice(i,i+20).join(',')}`);
+      const d=await mlItemsBatch(ids.slice(i,i+20));
       for(const row of(Array.isArray(d)?d:[])){const item=row?.body;if(item?.id&&item.status==='active')all.push(item);}
     }
     const listings=all.filter(item=>item.shipping?.logistic_type==='fulfillment'||item.user_product_id||(item.variations||[]).some(v=>v.inventory_id||v.user_product_id));
@@ -3592,10 +3616,9 @@ app.get('/api/ml/product-quant', async (req, res) => {
 
     const ids = [...itemAgg.keys()];
     // 商品元数据：seller_sku / 当前售价 / 可售库存 / 累计已售
-    // 批量接口偶尔整条超时/500，会导致整张表「售价/库存全 0」且毫无提示，
-    // 所以：整批失败重试一次 → 仍缺的逐个补，最后把补不全的条数报给前端。
+    // 多选接口已被平台判 deprecated（见 mlItemsBatch 注释），这里直接走单品并发，
+    // 仍保留「缺的再补一次」的兜底，最后把补不全的条数报给前端。
     const meta = {};
-    const metaUrl = (list) => `/items?ids=${list.join(',')}`;
     const absorbItems = (d) => {
       for (const row of (Array.isArray(d) ? d : [])) {
         const b = row && row.body;
@@ -3608,7 +3631,7 @@ app.get('/api/ml/product-quant', async (req, res) => {
     for (let i = 0; i < ids.length; i += 20) {
       const batch = ids.slice(i, i + 20);
       for (let attempt = 0; attempt < 2; attempt++) {
-        try { absorbItems(await mlRequest(metaUrl(batch))); } catch { /* 下一轮重试 */ }
+        absorbItems(await mlItemsBatch(batch));
         if (batch.every(id => meta[id])) break;
       }
     }

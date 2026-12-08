@@ -879,7 +879,8 @@ function bindProfitEvents(){
       const calculated=profitItems.map(x=>({item:x,profit:profitCalc(x),fx:Number(x.fxRate)||0})).filter(x=>x.profit!=null&&x.fx);
       const totalCny=calculated.reduce((sum,x)=>sum+x.profit/x.fx,0),margin=calculated.length?calculated.reduce((sum,x)=>sum+(x.profit/x.fx)/(Number(x.item.price)/x.fx)*100,0)/calculated.length:0;
       const result=$('#profitResult');result.hidden=false;
-      result.innerHTML='<div class="profit-result-card"><small>成功计算</small><b>'+calculated.length+' / '+profitItems.length+' 个 Listing</b></div><div class="profit-result-card"><small>预估总利润（折合人民币）</small><b class="'+(totalCny<0?'negative':'')+'">'+(calculated.length?escHtml(money(totalCny,'CNY')):'—')+'</b></div><div class="profit-result-card"><small>平均 Listing 利润率</small><b>'+(calculated.length?margin.toFixed(1)+'%':'—')+'</b></div><p>未计入结果的 Listing 缺少成本、头程、汇率、平台费或运费数据；请补齐后再次计算。订单维度的利润请到「按订单计算利润」查询。</p>';
+      result.innerHTML='<div class="profit-result-card"><small>成功计算</small><b>'+calculated.length+' / '+profitItems.length+' 个 Listing</b></div><div class="profit-result-card"><small>预估总利润（折合人民币）</small><b class="'+(totalCny<0?'negative':'')+'">'+(calculated.length?escHtml(money(totalCny,'CNY')):'—')+'</b></div><div class="profit-result-card"><small>平均 Listing 利润率</small><b>'+(calculated.length?margin.toFixed(1)+'%':'—')+'</b></div><p>未计入结果的 Listing 缺少成本、头程、汇率、平台费或运费数据；请补齐后再次计算。订单维度的利润请到「按订单计算利润」查询。'
+        +(profitShippingAvailable?'':'<br><b>美客多已下线「按 Listing 预估尾程运费」接口</b> —— 这一页算不出含运费的完整利润，真实运费与利润请以「按订单计算利润」为准。')+'</p>';
       $('#profitStatus').textContent='Listing 预估已重算（只算成本与头程，不查订单）。';
       if(typeof toast==='function')toast('Listing 预估已更新');
     }catch(err){$('#profitStatus').textContent='计算失败：'+err.message;}
