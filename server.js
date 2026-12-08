@@ -2015,6 +2015,20 @@ app.get('/api/ml/profit/listings', async (req, res) => {
   if (!mlConfigured(cfg)) return res.json({ ok:false, needConfig:true, message:'尚未配置美客多 API 凭证' });
   if (!mlAuthorized(cfg)) return res.json({ ok:false, needAuth:true, message:'请先完成美客多账号授权' });
   try {
+
+    // TEMP-DIAG：逐个上游试，看谁在报 deprecated
+    if (req.query.diag === '1') {
+      const out = {};
+      const uu = await mlUser();
+      const tryIt = async (k, p) => { try { const r = await mlRequest(p); out[k] = { ok: true, kind: Array.isArray(r) ? 'array' : typeof r }; } catch (e) { out[k] = { ok: false, err: e.message, status: e.status || 0 }; } };
+      await tryIt('items_search', '/users/' + uu.id + '/items/search?status=active&limit=5');
+      await tryIt('items_search_scan', '/users/' + uu.id + '/items/search?search_type=scan&status=active&limit=5');
+      await tryIt('items_multi', '/items?ids=MLB6661810466&attributes=id,title,status');
+      await tryIt('listing_prices', '/sites/MLB/listing_prices?price=100&currency_id=BRL&listing_type_id=gold_special');
+      await tryIt('ship_cost', '/users/' + uu.id + '/shipping_options/cost?item_id=MLB6661810466');
+      await tryIt('item_single', '/items/MLB6661810466'); await tryIt('items_multiget_v1', '/items?ids=MLB6661810466,MLB6661810467'); await tryIt('item_single_attr', '/items/MLB6661810466?attributes=id,title'); await tryIt('items_multi_attr', '/items?ids=MLB6661810466,MLB6661810467&attributes=id,title'); await tryIt('item_single_attr2', '/items/MLB6661810466?attributes=id,attributes'); await tryIt('ship_item', '/items/MLB6661810466/shipping_options'); await tryIt('me', '/users/me');
+      return res.json({ ok: true, out });
+    }
     const u = await mlUser(), key = `${auth.currentUserId()}|${u.id}`, cached = profitCache.get(key);
     if (!req.query.refresh && cached && Date.now() - cached.at < 300000) return res.json({ ...cached.data, cached:true });
     const ids=[]; let offset=0, total=0;
