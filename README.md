@@ -310,6 +310,7 @@ node handoff.js shots    # 只截图（也可 node shots.js hub ads 只截指定
 > |---|---|
 > | `lib/node-exe.js` | 唯一实现：自己（若还在）→ 托管运行时里版本号最大且非 `.` 开头残留 → 系统 node → PATH → `'node'` |
 > | `autostart-watchdog.js` / `start-public.js` | 所有 `spawn(...)` 第一个参数都改成 `nodeExe()`，不再用 `process.execPath` |
+> | `lib/html-to-pdf.js` / `handoff.js` | 同理：PDF worker 子进程、截图子进程，也别用 `process.execPath` |
 > | `autostart.vbs` | 遍历 `versions\*`，跳过 `.` 开头的残留目录，按版本号取最大 |
 > | `开机自启-开启.bat` | `dir /b /ad /o-n` 倒序取第一个真实存在 `node.exe` 的目录（计划任务的 `-Execute` 就是它） |
 >

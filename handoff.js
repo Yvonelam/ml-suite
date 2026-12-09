@@ -28,6 +28,7 @@
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const { nodeExe } = require('./lib/node-exe');   // 别用 process.execPath，理由见该文件
 
 const ROOT = __dirname;
 const OUT_TXT = path.join(ROOT, '交接给AI.txt');
@@ -442,7 +443,7 @@ function main() {
 
   if (mode === 'shots') {
     // 转交给独立的截图脚本（无头 Chrome，见 shots.js）
-    const r = spawnSync(process.execPath, [path.join(ROOT, 'shots.js')].concat(argv.filter((a) => !/^(shots|--print)$/i.test(a))), { stdio: 'inherit' });
+    const r = spawnSync(nodeExe(), [path.join(ROOT, 'shots.js')].concat(argv.filter((a) => !/^(shots|--print)$/i.test(a))), { stdio: 'inherit' });
     process.exit(r.status == null ? 0 : r.status);
   }
 
