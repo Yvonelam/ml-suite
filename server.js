@@ -49,13 +49,47 @@ app.use((req, res, next) => {
   next();
 });
 
+// 安全响应头（放在最前，登录页也要带）：
+//   noseiff       —— 别让浏览器把 .txt 当 HTML 猜，配合「用户内容一律转义」防 XSS 第二道闸
+//   X-Frame-Options / frame-ancestors —— 防点击劫持（别人 iframe 套我们的界面骗点击）
+//   Referrer-Policy —— 跳到美客多授权页时不把带参数的地址漏出去
+//   CSP：本页有内联 <script>/style，只能放 'unsafe-inline'（挡不住内联注入，但能挡住
+//        <script src=//evil>、外域 iframe、表单外发这些）；商品图是 https CDN，img 要放 https:
+//        pdf.js 会开 blob worker，所以 worker-src 放 blob:
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+  res.setHeader('Content-Security-Policy', [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https:",
+    "font-src 'self' data:",
+    "connect-src 'self'",
+    "worker-src 'self' blob:",
+    "frame-ancestors 'self'",
+    "base-uri 'none'",
+    "form-action 'self'",
+  ].join('; '));
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  if (req.secure || proto === 'https') res.setHeader('Strict-Transport-Security', 'max-age=15552000');
+  next();
+});
+
 // JSON body 解析
 // ⚠️ 只挂 express.json() 但不管它的报错时，畸形 JSON 会掉进 Express 默认错误页，
 //    返回 400 + 一整段 HTML 堆栈（前端 JSON.parse 直接失败，且对外泄漏文件路径）。
 //    下面这个中间件专门接住 body 解析错误，统一按 JSON 回，前端就能拿到可读的 error。
-// 报告导出会把整个区间（含逐单明细）的 JSON 发回来生成 Excel/PDF，
-// 默认 100kb 直接 413；这里放宽到 20mb（本机自用，且路由本身要求已登录）。
-app.use(express.json({ limit: '20mb' }));
+// 限额分两档：只有「报告导出」真的会把整个区间的订单明细 POST 回来（几 MB），
+// 其余接口（尤其是**未登录就能打的 /api/auth/login**）一律 256KB —— 以前全局开 20MB，
+// 等于给任何人一个「一次 POST 20MB 进内存」的按钮。
+const jsonSmall = express.json({ limit: '256kb' });
+const jsonBig = express.json({ limit: '20mb' });
+// 这两个路由自己挂 jsonBig，所以全局这层要跳过它们（否则先被 256KB 挡掉）
+const BIG_BODY_PATHS = new Set(['/api/ml/profit/report.pdf', '/api/ml/profit/report.xlsx']);
+app.use((req, res, next) => (BIG_BODY_PATHS.has(req.path) ? next() : jsonSmall(req, res, next)));
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   const isParseErr = err && (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && 'body' in err));
@@ -1998,7 +2032,7 @@ function reportFileName(base, ext) {
   const safe = String(base || '').replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 80) || ('产品利润报告_' + Date.now());
   return safe + '.' + ext;
 }
-app.post('/api/ml/profit/report.pdf', async (req, res) => {
+app.post('/api/ml/profit/report.pdf', jsonBig, async (req, res) => {
   try {
     const html = String((req.body && req.body.html) || '');
     if (!/<!DOCTYPE html>/i.test(html)) return res.status(400).json({ ok: false, error: '缺少报告内容' });
@@ -2016,7 +2050,7 @@ app.post('/api/ml/profit/report.pdf', async (req, res) => {
     res.status(500).json({ ok: false, error: '生成 PDF 失败：' + ((e && e.message) || e) });
   }
 });
-app.post('/api/ml/profit/report.xlsx', async (req, res) => {
+app.post('/api/ml/profit/report.xlsx', jsonBig, async (req, res) => {
   try {
     const d = req.body && req.body.data;
     if (!d || !Array.isArray(d.products) || !Array.isArray(d.orders)) return res.status(400).json({ ok: false, error: '缺少利润数据' });
@@ -4598,7 +4632,10 @@ function makePkce() {
 
 // 回调地址：优先用请求 Host 自动推断（必须是 HTTPS 公网域名），也可用 mlRedirectUri 强制指定
 function mlHost(req) {
-  return String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  // 只接受一个合法主机名（或 host:port）：这个值会被拼进 redirect_uri，
+  // 一旦让奇怪字符混进来，等于把 OAuth 回调地址交给请求头决定。
+  const raw = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+  return /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::\d{2,5})?$/.test(raw) ? raw : '';
 }
 function mlRedirectUri(req) {
   const cfg = loadConfig();
@@ -4652,20 +4689,25 @@ function mlSaveToken(d, siteCode, redirect) {
 
 function oauthResultPage(ok, title, detail, extra = '') {
   const color = ok ? '#22c55e' : '#ef4444';
+  // ⚠️ 这个页面是 /api/ml/oauth/callback 直接吐的 HTML，而那条路径**绕过了登录门禁**
+  //    （OAuth 回调必须能匿名进来）。所以这里任何从 query/接口带回来的字符串都必须转义：
+  //    否则 ?error=x&error_description=<img onerror=...> 就是一个「无需登录、在本站域下执行脚本」的洞。
+  //    title 在这里统一转义；detail/extra 里允许放我们自己的排版标签，调用方负责把变量转义。
+  const safeTitle = escapeHtmlEmail(String(title == null ? '' : title));
   return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ML Suite · 授权</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#09090b;color:#ededf0;font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif}
 .card{background:#131316;border:1px solid #242429;border-radius:14px;padding:34px 32px;width:min(460px,88vw);text-align:center}
 .dot{width:52px;height:52px;border-radius:50%;margin:0 auto 16px;display:grid;place-items:center;background:${color}22;color:${color};font-size:26px;font-weight:700}
 h1{font-size:18px;margin:0 0 8px;color:${color}}p{color:#a1a1aa;font-size:13px;line-height:1.7;margin:0 0 6px;word-break:break-all}
 a{display:inline-block;margin-top:18px;padding:10px 22px;border-radius:8px;background:#3b82f6;color:#fff;text-decoration:none;font-size:14px;font-weight:600}</style></head>
-<body><div class="card"><div class="dot">${ok ? '✓' : '!'}</div><h1>${title}</h1><p>${detail}</p>${extra}<a href="/">返回工作台</a></div></body></html>`;
+<body><div class="card"><div class="dot">${ok ? '✓' : '!'}</div><h1>${safeTitle}</h1><p>${detail}</p>${extra}<a href="/">返回工作台</a></div></body></html>`;
 }
 
 // 第一步：跳转到美客多授权页
 app.get('/api/ml/oauth/start', (req, res) => {
   const cfg = loadConfig();
   const site = String(req.query.site || cfg.mlSite || 'MLB').toUpperCase();
-  if (!ML_SITES[site]) return res.status(400).send(oauthResultPage(false, '站点不支持', `未知站点代码 ${site}，可选：${Object.keys(ML_SITES).join(' / ')}`));
+  if (!ML_SITES[site]) return res.status(400).send(oauthResultPage(false, '站点不支持', `未知站点代码 ${escapeHtmlEmail(site)}，可选：${Object.keys(ML_SITES).join(' / ')}`));
   if (!cfg.mlAppId) return res.status(400).send(oauthResultPage(false, '缺少 App ID', '请先在「美客多 API 配置」里填入 App ID（Client ID）并保存。'));
   const redirect = mlRedirectUri(req);
   if (!redirect) return res.status(400).send(oauthResultPage(false, '无法推断回调地址', '请通过固定公网域名（https://ml.yvonework.website）访问本页再点击授权，或在配置里指定回调地址。'));
@@ -4687,7 +4729,7 @@ app.get('/api/ml/oauth/start', (req, res) => {
 // 第二步：美客多回调，拿 code 换 Token
 app.get('/api/ml/oauth/callback', async (req, res) => {
   const { code, state, error, error_description } = req.query;
-  if (error) return res.status(400).send(oauthResultPage(false, '授权被拒绝', String(error_description || error)));
+  if (error) return res.status(400).send(oauthResultPage(false, '授权被拒绝', escapeHtmlEmail(String(error_description || error))));
   if (!code) return res.status(400).send(oauthResultPage(false, '缺少授权码', '回调没有带回 code 参数，请重新发起授权。'));
 
   const st = ML_OAUTH_STATES.get(String(state || ''));
@@ -4706,13 +4748,13 @@ app.get('/api/ml/oauth/callback', async (req, res) => {
         : e.code === 'invalid_client'
           ? '<p style="color:#71717a;font-size:12px;margin-top:10px">App ID 或 Secret Key 不对，请回工作台「API 设置」重新核对（注意区分 client id 和 client secret）。</p>'
           : '';
-      return res.status(400).send(oauthResultPage(false, '换取令牌失败', String(e.msg || '未知错误') + (e.redirect ? `<br><span style="color:#71717a;font-size:11px">尝试的回调地址：${e.redirect}</span>` : ''), extra));
+      return res.status(400).send(oauthResultPage(false, '换取令牌失败', escapeHtmlEmail(String(e.msg || '未知错误')) + (e.redirect ? `<br><span style="color:#71717a;font-size:11px">尝试的回调地址：${escapeHtmlEmail(String(e.redirect))}</span>` : ''), extra));
     }
     const d = r.data;
     mlSaveToken(d, st.site, r.redirect);
     console.log(`[ML OAuth] 授权成功：user_id=${d.user_id} site=${st.site} 有效期=${d.expires_in || 21600}s redirect=${r.redirect}`);
     const site = mlSite(st.site);
-    res.send(oauthResultPage(true, '授权成功', `已绑定 ${site.name}站点（${site.code}）卖家账号 user_id=${d.user_id}。<br>Access Token 有效期约 ${Math.round((Number(d.expires_in) || 21600) / 3600)} 小时，之后会自动用 Refresh Token 续期。`));
+    res.send(oauthResultPage(true, '授权成功', `已绑定 ${escapeHtmlEmail(site.name)}站点（${escapeHtmlEmail(site.code)}）卖家账号 user_id=${escapeHtmlEmail(String(d.user_id == null ? '' : d.user_id))}。<br>Access Token 有效期约 ${Math.round((Number(d.expires_in) || 21600) / 3600)} 小时，之后会自动用 Refresh Token 续期。`));
   } catch (e) {
     console.error('[ML OAuth] 异常：', e.message);
     res.status(500).send(oauthResultPage(false, '授权过程出错', escapeHtmlEmail(e.message)));

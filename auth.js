@@ -18,12 +18,32 @@ function createAuth(express, opts) {
     const dir = path.join(base, 'data', uid); ensure(dir); return path.join(dir, name);
   }
   function users() { try { const a=JSON.parse(fs.readFileSync(usersPath,'utf8')); return Array.isArray(a)?a:[]; } catch { return []; } }
-  function saveUsers(a) { ensure(base); fs.writeFileSync(usersPath, JSON.stringify(a,null,2), 'utf8'); }
-  function secret() { ensure(base); try{return fs.readFileSync(secretPath);}catch{const b=crypto.randomBytes(48);fs.writeFileSync(secretPath,b);return b;} }
+  function saveUsers(a) { ensure(base); fs.writeFileSync(usersPath, JSON.stringify(a,null,2), 'utf8'); harden(usersPath); }
+  // 里面是 scrypt 盐和哈希，同机其它用户不该能读（Windows 上没有 POSIX 权限位，跳过）
+  function harden(p) { if (process.platform === 'win32') return; try { fs.chmodSync(p, 0o600); } catch (e) { } }
+  function secret() { ensure(base); try{return fs.readFileSync(secretPath);}catch{const b=crypto.randomBytes(48);fs.writeFileSync(secretPath,b);harden(secretPath);return b;} }
   function hash(pw,salt) { const s=salt||crypto.randomBytes(16).toString('hex'); return {salt:s,hash:crypto.scryptSync(String(pw),s,64).toString('hex')}; }
   function equal(a,b) { const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||'')); return x.length===y.length&&crypto.timingSafeEqual(x,y); }
-  function check(pw,r) { if(!r||!r.salt||!r.hash)return false; return equal(crypto.scryptSync(String(pw||''),r.salt,64).toString('hex'),r.hash); }
+  // 账号不存在时也要跑一遍 scrypt，否则「响应快 = 这个账号不存在」能把用户名枚举出来
+  const DUMMY_PW = hash(crypto.randomBytes(16).toString('hex'));
+  function check(pw,r) { if(!r||!r.salt||!r.hash)r=DUMMY_PW; return equal(crypto.scryptSync(String(pw||''),r.salt,64).toString('hex'),r.hash); }
   function cookie(req,key) { const found=String(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith(key+'=')); if(!found)return '';try{return decodeURIComponent(found.slice(key.length+1));}catch{return '';} }
+  /* ---- 真实客户端 IP ----
+   * 只信「本机送进来的」cf-connecting-ip：cloudflared 跑在本机，隧道流量从回环进来，
+   * 这时它能给到真实访客 IP。但端口 3000 也监听局域网，局域网里任何人自带一个
+   * cf-connecting-ip: 随便 就能把登录限流刷穿（每次换一个 IP 就重新计数）。
+   * 所以：来源不是回环时，一律用 socket 地址。
+   * 顺手把 IPv4-mapped IPv6（::ffff:1.2.3.4）归一化，否则同一个 IP 会有两种写法。 */
+  function isLoopback(addr) {
+    const a = String(addr || '').replace(/^::ffff:/i, '');
+    return a === '::1' || a === '127.0.0.1' || a.startsWith('127.');
+  }
+  function clientIp(req) {
+    const peer = String((req.socket && req.socket.remoteAddress) || '');
+    const cf = String(req.headers['cf-connecting-ip'] || '').trim();
+    if (cf && isLoopback(peer) && /^[0-9a-fA-F:.]{3,45}$/.test(cf)) return cf.replace(/^::ffff:/i, '');
+    return String(req.ip || peer || 'unknown').replace(/^::ffff:/i, '') || 'unknown';
+  }
   function sign(p) { return crypto.createHmac('sha256',secret()).update(p).digest('base64url'); }
   function token(u) { const p=Buffer.from(JSON.stringify({id:u.id,exp:Date.now()+2592000000,v:u.sessionVersion||0})).toString('base64url');return p+'.'+sign(p); }
   function sessionUser(req) {
@@ -39,8 +59,12 @@ function createAuth(express, opts) {
   }
   function clearSession(res,req) { const secure=req.secure||String(req.headers['x-forwarded-proto']||'').split(',')[0].trim()==='https';res.setHeader('Set-Cookie','ml_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax'+(secure?'; Secure':'')); }
   function limited(req) {
-    const ip=String(req.headers['cf-connecting-ip']||req.ip||req.socket.remoteAddress||'unknown'), now=Date.now();
-    let r=attempts.get(ip);if(!r||now>r.until)r={n:0,until:now+600000};r.n++;attempts.set(ip,r);return r.n>12;
+    const ip=clientIp(req), now=Date.now();
+    // 清过期条目：否则有人换着 IP 狂刷登录，这个 Map 会一路涨到把内存吃光
+    if (attempts.size>4000) { for (const [k,v] of attempts) if (now>v.until) attempts.delete(k); if (attempts.size>20000) attempts.clear(); }
+    let r=attempts.get(ip);
+    if(!r||now>r.until){ r={n:0,until:now+600000}; attempts.set(ip,r); }
+    r.n++;return r.n>12;
   }
   const publicRouter=express.Router();
   publicRouter.get('/status',(req,res)=>{const a=users(),u=sessionUser(req);res.json({bootstrapRequired:!a.some(x=>x.role==='admin'&&x.status==='approved'),authenticated:!!u,user:u?{username:u.username,role:u.role}:null});});
@@ -70,12 +94,14 @@ function createAuth(express, opts) {
   publicRouter.post('/login',(req,res)=>{
     const locked=limited(req);
     const b=req.body||{},u=users().find(x=>x.username.toLowerCase()===String(b.username||'').trim().toLowerCase());
-    if(!u||!check(b.password,u.password))return res.status(locked?429:401).json({error:locked?'尝试次数过多，请稍后再试':'账号或密码不正确'});
+    // 先算密码再判存在：顺序反过来时「账号不存在」会跳过 scrypt，响应快一截 → 可枚举账号
+    const pwOk=check(b.password,u&&u.password);
+    if(!u||!pwOk)return res.status(locked?429:401).json({error:locked?'尝试次数过多，请稍后再试':'账号或密码不正确'});
     if(u.status==='pending')return res.status(403).json({error:'账号正在等待管理员审批'});
     if(u.status!=='approved')return res.status(403).json({error:'账号当前不可用'});
     // 管理员输入正确密码后允许通过当前 IP 的登录限流，输错仍然受限。
     if(u.role==='admin'){
-      const ip=String(req.headers['cf-connecting-ip']||req.ip||req.socket.remoteAddress||'unknown');
+      const ip=clientIp(req);
       attempts.delete(ip);
     }else if(locked)return res.status(429).json({error:'尝试次数过多，请稍后再试'});
     setSession(res,req,u);res.json({ok:true,role:u.role});
