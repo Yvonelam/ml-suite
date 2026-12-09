@@ -35,6 +35,8 @@ process.on('uncaughtException', (err) => logCrash('uncaughtException', err));
 process.on('unhandledRejection', (reason) => logCrash('unhandledRejection', reason));
 
 const app = express();
+// 别回 X-Powered-By: Express —— 少给扫描器一条「这台是什么」的线索
+app.disable('x-powered-by');
 const PORT = process.env.PORT || 3000;
 
 // 利润页「税费」估算税率：平台没代扣税时（巴西站 order.taxes 恒为 null），
@@ -4716,7 +4718,7 @@ app.get('/api/ml/oauth/start', (req, res) => {
   const usePkce = req.query.pkce === '1' || (req.query.pkce !== '0' && !!cfg.mlPkce);
   const pkce = usePkce ? makePkce() : null;
 
-  ML_OAUTH_STATES.set(state, { at: Date.now(), site, verifier: pkce ? pkce.verifier : '' });
+  ML_OAUTH_STATES.set(state, { at: Date.now(), site, verifier: pkce ? pkce.verifier : '', uid: String(auth.currentUserId() || 'admin') });
   // 清理 30 分钟前的 state
   for (const [k, v] of ML_OAUTH_STATES) if (Date.now() - v.at > 1800000) ML_OAUTH_STATES.delete(k);
 
@@ -4736,28 +4738,33 @@ app.get('/api/ml/oauth/callback', async (req, res) => {
   if (!st) return res.status(400).send(oauthResultPage(false, '授权状态已失效', 'state 校验失败（可能超时或已使用过），请回到工作台重新点击「一键授权」。'));
   ML_OAUTH_STATES.delete(String(state));
 
+  // 这条路径绕过了登录门禁，所以「这次授权属于哪个账号」只能靠 state 里存的 uid。
+  // 不这样做的话，多账号场景下 token 会一律写进 admin 的配置（谁点授权都一样）。
+  const uid = String(st.uid || 'admin');
   const host = mlHost(req);
-  const redirects = [...new Set([mlRedirectUri(req), `https://${host}/api/ml/oauth/callback`, `https://${host}`, `https://${host}/`].filter(Boolean))];
   try {
-    const r = await mlExchangeCode(code, redirects, st.verifier);
-    if (!r.ok) {
-      const e = r.error || {};
-      console.error('[ML OAuth] 换 Token 失败：', e.msg, '| 错误码:', e.code);
-      const extra = e.code === 'invalid_grant'
-        ? '<p style="color:#71717a;font-size:12px;margin-top:10px">常见原因：授权码已过期/已用过，或后台登记的 Redirect URI 与授权时用的不一致。</p>'
-        : e.code === 'invalid_client'
-          ? '<p style="color:#71717a;font-size:12px;margin-top:10px">App ID 或 Secret Key 不对，请回工作台「API 设置」重新核对（注意区分 client id 和 client secret）。</p>'
-          : '';
-      return res.status(400).send(oauthResultPage(false, '换取令牌失败', escapeHtmlEmail(String(e.msg || '未知错误')) + (e.redirect ? `<br><span style="color:#71717a;font-size:11px">尝试的回调地址：${escapeHtmlEmail(String(e.redirect))}</span>` : ''), extra));
-    }
-    const d = r.data;
-    mlSaveToken(d, st.site, r.redirect);
-    console.log(`[ML OAuth] 授权成功：user_id=${d.user_id} site=${st.site} 有效期=${d.expires_in || 21600}s redirect=${r.redirect}`);
-    const site = mlSite(st.site);
-    res.send(oauthResultPage(true, '授权成功', `已绑定 ${escapeHtmlEmail(site.name)}站点（${escapeHtmlEmail(site.code)}）卖家账号 user_id=${escapeHtmlEmail(String(d.user_id == null ? '' : d.user_id))}。<br>Access Token 有效期约 ${Math.round((Number(d.expires_in) || 21600) / 3600)} 小时，之后会自动用 Refresh Token 续期。`));
+    await auth.runAsUser(uid, async () => {
+      const redirects = [...new Set([mlRedirectUri(req), `https://${host}/api/ml/oauth/callback`, `https://${host}`, `https://${host}/`].filter(Boolean))];
+      const r = await mlExchangeCode(code, redirects, st.verifier);
+      if (!r.ok) {
+        const e = r.error || {};
+        console.error('[ML OAuth] 换 Token 失败：', e.msg, '| 错误码:', e.code);
+        const extra = e.code === 'invalid_grant'
+          ? '<p style="color:#71717a;font-size:12px;margin-top:10px">常见原因：授权码已过期/已用过，或后台登记的 Redirect URI 与授权时用的不一致。</p>'
+          : e.code === 'invalid_client'
+            ? '<p style="color:#71717a;font-size:12px;margin-top:10px">App ID 或 Secret Key 不对，请回工作台「API 设置」重新核对（注意区分 client id 和 client secret）。</p>'
+            : '';
+        return res.status(400).send(oauthResultPage(false, '换取令牌失败', escapeHtmlEmail(String(e.msg || '未知错误')) + (e.redirect ? `<br><span style="color:#71717a;font-size:11px">尝试的回调地址：${escapeHtmlEmail(String(e.redirect))}</span>` : ''), extra));
+      }
+      const d = r.data;
+      mlSaveToken(d, st.site, r.redirect);
+      console.log(`[ML OAuth] 授权成功：user=${uid} user_id=${d.user_id} site=${st.site} 有效期=${d.expires_in || 21600}s redirect=${r.redirect}`);
+      const site = mlSite(st.site);
+      res.send(oauthResultPage(true, '授权成功', `已绑定 ${escapeHtmlEmail(site.name)}站点（${escapeHtmlEmail(site.code)}）卖家账号 user_id=${escapeHtmlEmail(String(d.user_id == null ? '' : d.user_id))}。<br>Access Token 有效期约 ${Math.round((Number(d.expires_in) || 21600) / 3600)} 小时，之后会自动用 Refresh Token 续期。`));
+    });
   } catch (e) {
     console.error('[ML OAuth] 异常：', e.message);
-    res.status(500).send(oauthResultPage(false, '授权过程出错', escapeHtmlEmail(e.message)));
+    if (!res.headersSent) res.status(500).send(oauthResultPage(false, '授权过程出错', escapeHtmlEmail(e.message)));
   }
 });
 
@@ -4774,6 +4781,8 @@ app.post('/api/ml/oauth/exchange', async (req, res) => {
   const stateM = input.match(/[?&]state=([^&\s]+)/);
   const state = stateM ? decodeURIComponent(stateM[1]) : '';
   const st = state ? ML_OAUTH_STATES.get(state) : null;
+  // state 是绑在「发起授权的那个人」身上的：把别人的回调网址粘进来不该能改自己的令牌
+  if (st && st.uid && String(st.uid) !== String(auth.currentUserId())) return res.status(403).json({ ok: false, error: '这个 state 属于另一个账号的授权流程，请重新点「开始授权」' });
 
   const host = mlHost(req);
   const redirects = [...new Set([mlRedirectUri(req), `https://${host}/api/ml/oauth/callback`, `https://${host}`, `https://${host}/`].filter(Boolean))];

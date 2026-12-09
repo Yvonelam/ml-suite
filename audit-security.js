@@ -20,8 +20,17 @@ function add(sev, where, what, how) { findings.push({ sev, where, what, how }); 
 function read(f) { try { return fs.readFileSync(path.join(ROOT, f), 'utf8'); } catch (e) { return ''; } }
 
 /* ---------------- 1. 路由：GET 是否被拿来改状态 ---------------- */
+// 这些 GET 里的写都是「顺手刷新本地缓存」，重放一百次结果也一样，不算 CSRF 面：
+//   ship-cache / ads 账本 finalize / 利润设置回填 / 广告账号 ID 自动落库
+const CACHE_WRITE_OK = {
+  '/api/ml/sales': 'ship_cost 运费缓存',
+  '/api/ml/ads': '广告账本 live→final（幂等）',
+  '/api/ml/ads/hourly': '广告账本小时缓存',
+  '/api/ml/listings': '广告账号 ID 自动回填',
+  '/api/ml/buyers/:id/orders': 'ship-cache 缓存',
+};
 function checkStateChangingGet() {
-  const src = read('server.js').split(/\r?\n/);
+  const lines = read('server.js').split(/\r?\n/);
   const writePat = [
     /saveConfig\(/, /saveAccountConfig\(/, /fs\.writeFileSync/, /fs\.appendFileSync/,
     /db\.prepare\([^)]*(INSERT|UPDATE|DELETE)/i,
@@ -29,31 +38,39 @@ function checkStateChangingGet() {
     /\.sendMail\(/, /transporter\.sendMail/,
     /saveReportState\(/, /saveUsers\(/,
   ];
-  let cur = null;
-  src.forEach((line, i) => {
-    const m = line.match(/^app\.(get|post|put|delete|patch)\(\s*['"]([^'"]+)/);
-    if (m) { cur = { method: m[1], route: m[2], line: i + 1, hits: [] }; return; }
-    if (!cur || cur.method !== 'get') return;
-    const t = line.trim();
-    if (t.startsWith('//') || t.startsWith('*')) return;
-    for (const p of writePat) if (p.test(line)) { cur.hits.push(t.slice(0, 100)); break; }
-  });
-  // 重新扫一遍，累积每个 GET 路由体内的写操作
   const routes = [];
-  let active = null;
-  src.forEach((line, i) => {
-    const m = line.match(/^app\.(get|post|put|delete|patch)\(\s*['"]([^'"]+)/);
-    if (m) { active = { method: m[1], route: m[2], line: i + 1, hits: [] }; routes.push(active); return; }
-    if (!active) return;
-    const t = line.trim();
-    if (t.startsWith('//')) return;
-    for (const p of writePat) if (p.test(line)) { active.hits.push(t.slice(0, 100)); break; }
-  });
+  let i = 0;
+  while (i < lines.length) {
+    const m = lines[i].match(/^app\.(get|post|put|delete|patch)\(\s*['"]([^'"]+)/);
+    if (!m) { i++; continue; }
+    const method = m[1], route = m[2], startLine = i + 1;
+    const body = [];
+    let depth = 0;
+    for (; i < lines.length; i++) {
+      const l = lines[i];
+      body.push(l);
+      // 把字符串里的括号去掉再数，避免 '}' 出现在文案里把块提前截断
+      const bare = l.replace(/'[^']*'|"[^"]*"|`[^`]*`/g, '');
+      for (const ch of bare) { if (ch === '{') depth++; else if (ch === '}') depth--; }
+      if (i > startLine - 1 && depth <= 0) { i++; break; }
+    }
+    const hits = [];
+    for (const l of body) {
+      const t = l.trim();
+      if (t.startsWith('//') || t.startsWith('*')) continue;
+      for (const p of writePat) if (p.test(l)) { hits.push(t.slice(0, 100)); break; }
+    }
+    routes.push({ method, route, line: startLine, hits });
+  }
   for (const r of routes) {
     if (r.method !== 'get' || !r.hits.length) continue;
-    add('中', 'server.js:' + r.line + ' GET ' + r.route,
-      'GET 接口里出现了写操作（' + r.hits.length + ' 处）',
-      r.hits.slice(0, 3).join(' ｜ '));
+    // 只关心「往美客多写东西」和「发邮件」这两类真会被人利用的重放
+    const external = r.hits.filter(h => /method:\s*['"](POST|PUT|DELETE)|sendMail/.test(h));
+    if (external.length) {
+      add('高', 'server.js:' + r.line + ' GET ' + r.route, 'GET 会向外部写数据（重放即可被 CSRF 利用）', external.join(' ｜ '));
+    } else if (!CACHE_WRITE_OK[r.route]) {
+      add('低', 'server.js:' + r.line + ' GET ' + r.route, 'GET 里顺带写本地状态', r.hits[0]);
+    }
   }
   return routes.length;
 }
@@ -65,15 +82,17 @@ function checkClientIp() {
   for (const f of files) {
     const src = read(f).split(/\r?\n/);
     src.forEach((line, i) => {
-      if (/cf-connecting-ip/i.test(line)) {
-        raw++;
-        // 是否做了「只有来自本机/回环才信」的判断
-        const ctx = src.slice(Math.max(0, i - 4), i + 2).join('\n');
-        if (/loopback|127\.0\.0\.1|::1|isLocal|trusted/i.test(ctx)) guarded++;
-        else add('中', f + ':' + (i + 1), '无条件信任 cf-connecting-ip（可伪造 → 绕过登录限流）', line.trim().slice(0, 110));
-      }
+      const t = line.trim();
+      if (t.startsWith('*') || t.startsWith('//') || t.startsWith('/*')) return;   // 注释不算
+      if (!/cf-connecting-ip/i.test(line)) return;
+      raw++;
+      const ctx = src.slice(Math.max(0, i - 6), i + 2).join('\n');
+      // 合格写法：要么在 clientIp() 里做了回环校验，要么调用 clientIp()
+      if (/isLoopback|127\.0\.0\.1|::1|clientIp\(/i.test(ctx)) guarded++;
+      else add('中', f + ':' + (i + 1), '无条件信任 cf-connecting-ip（可伪造 → 绕过登录限流）', t.slice(0, 110));
     });
   }
+  if (!/function clientIp\s*\(/.test(read('auth.js'))) add('高', 'auth.js', '缺少 clientIp()：限流用的 IP 直接取自请求头', '见 auth.js 顶部说明');
   return { raw, guarded };
 }
 
@@ -135,20 +154,52 @@ function checkEscape() {
 }
 
 /* ---------------- 7. 危险 API ---------------- */
+// 只查「会被网页请求打到」的代码；probe-*/audit-* 这些本地开发脚本不算攻击面
+const RUNTIME_FILES = ['server.js', 'auth.js', 'start-public.js', 'autostart-watchdog.js',
+  'lib/html-to-pdf.js', 'lib/pdf-worker.js', 'lib/profit-xlsx.js', 'lib/series.js', 'lib/node-exe.js'];
 function checkDangerous() {
-  const files = fs.readdirSync(ROOT).filter(f => f.endsWith('.js'));
-  for (const f of files) {
+  for (const f of RUNTIME_FILES) {
     const src = read(f).split(/\r?\n/);
     src.forEach((line, i) => {
-      if (/\beval\s*\(|new Function\s*\(/.test(line)) add('高', f + ':' + (i + 1), '使用了 eval / new Function', line.trim().slice(0, 90));
-      if (/(exec|execSync)\(\s*[`'"]/.test(line) && !/execFileSync/.test(line)) add('中', f + ':' + (i + 1), 'exec 拼接字符串执行命令', line.trim().slice(0, 90));
-      if (/rejectUnauthorized\s*:\s*false/.test(line)) add('高', f + ':' + (i + 1), '关闭了 TLS 证书校验', line.trim().slice(0, 90));
-      if (/crypto\.createHash\(['"](md5|sha1)['"]\)/.test(line)) add('低', f + ':' + (i + 1), '使用 md5/sha1 做摘要', line.trim().slice(0, 90));
+      const t = line.trim();
+      if (t.startsWith('//') || t.startsWith('*')) return;
+      if (/\beval\s*\(|new Function\s*\(/.test(line)) add('高', f + ':' + (i + 1), '使用了 eval / new Function', t.slice(0, 90));
+      if (/(^|[^.\w])(exec|execSync)\(\s*[`'"]/.test(line) && !/execFileSync|db\.exec/.test(line)) add('中', f + ':' + (i + 1), 'exec 拼接字符串执行命令', t.slice(0, 90));
+      if (/rejectUnauthorized\s*:\s*false/.test(line)) add('高', f + ':' + (i + 1), '关闭了 TLS 证书校验', t.slice(0, 90));
+      if (/crypto\.createHash\(['"](md5|sha1)['"]\)/.test(line)) add('低', f + ':' + (i + 1), '使用 md5/sha1 做摘要', t.slice(0, 90));
     });
   }
 }
 
-/* ---------------- 8. 运行时只读探测 ---------------- */
+/* ---------------- 8. 关键加固点是否还在 ---------------- */
+function checkHardening() {
+  const s = read('server.js');
+  const a = read('auth.js');
+
+  // 大 body 只给报告导出
+  const big = /express\.json\(\{\s*limit:\s*'20mb'\s*\}\)/.test(s);
+  const small = /express\.json\(\{\s*limit:\s*'256kb'\s*\}\)/.test(s);
+  const gated = /BIG_BODY_PATHS/.test(s);
+  if (!(big && small && gated)) add('中', 'server.js', '全局 JSON body 限额没有分级（未登录接口也能一次吃 20MB）', '期望：全局 256kb，只有报告导出用 20mb');
+  if (/app\.use\(express\.json\(\{\s*limit:\s*'20mb'\s*\}\)\)/.test(s)) add('高', 'server.js', '又回到全局 20MB 了', 'unauthenticated DoS');
+
+  // OAuth 结果页必须转义（它是绕过登录门禁的 HTML）
+  const page = s.match(/function oauthResultPage[\s\S]{0,2200}?\n\}/);
+  if (page && !/escapeHtmlEmail\(\s*String\(\s*title/.test(page[0])) add('高', 'server.js oauthResultPage', 'title 没有转义（callback 绕过登录，等于公开的反射型 XSS）', '');
+
+  // 登录必须先算密码再判存在
+  const login = a.match(/publicRouter\.post\('\/login'[\s\S]{0,900}?\n\s*\}\);/);
+  if (login) {
+    if (/if\s*\(\s*!u\s*\|\|\s*!check\(/.test(login[0])) add('中', 'auth.js /login', '先判账号存在再校验密码（响应时间差可枚举账号）', '');
+    if (!/const pwOk\s*=\s*check\(/.test(login[0])) add('低', 'auth.js /login', '没有统一的密码校验变量', '');
+  }
+
+  // 限流表要能自清理
+  const lim = a.match(/function limited\(req\)[\s\S]{0,800}?\n\s*\}/);
+  if (lim && !/attempts\.size/.test(lim[0])) add('中', 'auth.js limited()', '限流表没有任何容量上限（换 IP 刷可以吃满内存）', '');
+}
+
+/* ---------------- 9. 运行时只读探测 ---------------- */
 async function liveChecks() {
   const j = async (p, opt) => {
     try {
@@ -193,6 +244,7 @@ async function liveChecks() {
   const ip = checkClientIp();
   checkHeaders();
   checkConfigLeak();
+  checkHardening();
   checkHardcodedSecrets();
   const esc = checkEscape();
   checkDangerous();
