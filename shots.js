@@ -52,6 +52,27 @@ function findBrowser() {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// 用探针共用的开发账号换一个 ml_session（auth-data/dev-login.json，不在版本库里）
+function loginSession() {
+  let dev;
+  try { dev = JSON.parse(fs.readFileSync(path.join(ROOT, 'auth-data', 'dev-login.json'), 'utf8')); }
+  catch (e) { return Promise.reject(new Error('没有 auth-data/dev-login.json')); }
+  const body = Buffer.from(JSON.stringify({ username: dev.username, password: dev.password }));
+  return new Promise((res, rej) => {
+    const r = http.request({ host: '127.0.0.1', port: Number(process.env.PORT || 3000), path: '/api/auth/login', method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': body.length } },
+      (s) => {
+        let d = '';
+        s.on('data', (c) => (d += c));
+        s.on('end', () => {
+          const sc = [].concat(s.headers['set-cookie'] || []).find((v) => v.startsWith('ml_session='));
+          sc ? res(decodeURIComponent(sc.split(';')[0].slice(11))) : rej(new Error('登录被拒绝：' + d.slice(0, 120)));
+        });
+      });
+    r.on('error', rej); r.write(body); r.end();
+  });
+}
+
 const getJson = (url) => new Promise((res, rej) => {
   http.get(url, (r) => {
     let d = '';
@@ -162,6 +183,30 @@ async function main() {
 
     await send('Page.enable');
     await send('Runtime.enable');
+    // 收集页面里的报错：CSP 拦截、脚本异常都会在这里露头，否则「图看着还行」可能只是图小看不清
+    const pageErrors = [];
+    ws.addEventListener('message', (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.method === 'Log.entryAdded' && m.params && m.params.entry) {
+        const e = m.params.entry;
+        if (e.level === 'error') pageErrors.push(String(e.text || '').slice(0, 160));
+      }
+      if (m.method === 'Runtime.exceptionThrown') {
+        const d = m.params.exceptionDetails || {};
+        pageErrors.push(String((d.exception && d.exception.description) || d.text || '').split('\n')[0].slice(0, 160));
+      }
+    });
+    await send('Log.enable');
+
+    // 多账号改造后，没有会话只会拍到登录页（以前就是这样，截出来全是登录页还以为界面变了）
+    try {
+      const ck = await loginSession();
+      await send('Network.enable');
+      await send('Network.setCookie', { name: 'ml_session', value: ck, url: HOST + '/', path: '/' });
+      await send('Network.disable');   // 忘了 disable 会把后续请求体也镜像回来，大 POST 会卡死
+    } catch (e) {
+      console.log('  ⚠ 登录失败（' + e.message + '）—— 接下来拍到的是登录页');
+    }
     await send('Emulation.setDeviceMetricsOverride', {
       width: W, height: H, deviceScaleFactor: 1, mobile: false,
     });
@@ -242,7 +287,14 @@ async function main() {
     }
 
     console.log('\n  完成，图片在：' + OUT);
-    console.log('  → 把这些 PNG 一起上传给 AI，它才知道现在长什么样。\n');
+    console.log('  → 把这些 PNG 一起上传给 AI，它才知道现在长什么样。');
+    if (pageErrors.length) {
+      console.log('\n  【页面报错】' + pageErrors.length + ' 条（前 8 条）');
+      for (const e of pageErrors.slice(0, 8)) console.log('    ⚠ ' + e);
+    } else {
+      console.log('  【页面报错】无');
+    }
+    console.log('');
     return 0;
   } catch (e) {
     console.log('\n  ⚠ 截图失败：' + e.message + '\n');

@@ -195,7 +195,7 @@ function profitCalc(x) {
 function renderProfitListings() {
   const q=($('#profitSearch')?.value||'').trim().toLowerCase(), rows=$('#profitRows'); if(!rows)return;
   const list=profitItems.filter(x=>!q||x.title.toLowerCase().includes(q)||x.id.toLowerCase().includes(q));
-  rows.innerHTML=list.length?list.map(x=>'<tr><td><div class="profit-product">'+(x.thumbnail?'<img src="'+escHtml(x.thumbnail)+'" alt="">':'<span class="profit-thumb">ML</span>')+'<div><a target="_blank" rel="noopener" href="'+escHtml(x.permalink)+'">'+escHtml(x.title)+'</a><small>'+escHtml(x.id)+' · '+escHtml(x.site)+'</small></div></div></td><td><input class="profit-input" type="number" min="0" step="0.01" data-field="costCny" data-id="'+escHtml(x.id)+'" value="'+escHtml(x.cost?.costCny??'')+'" placeholder="0.00"></td><td><input class="profit-input" type="number" min="0" step="0.01" data-field="freightCny" data-id="'+escHtml(x.id)+'" value="'+escHtml(x.cost?.freightCny??'')+'" placeholder="0.00"></td></tr>').join(''):'<tr><td colspan="3" class="empty">'+(profitItems.length?'没有匹配的商品':'当前账户没有读取到在售 Listing')+'</td></tr>';
+  rows.innerHTML=list.length?list.map(x=>'<tr><td><div class="profit-product">'+(x.thumbnail?'<img src="'+escHtml(imgUrl(x.thumbnail))+'" alt="">':'<span class="profit-thumb">ML</span>')+'<div><a target="_blank" rel="noopener" href="'+escHtml(x.permalink)+'">'+escHtml(x.title)+'</a><small>'+escHtml(x.id)+' · '+escHtml(x.site)+'</small></div></div></td><td><input class="profit-input" type="number" min="0" step="0.01" data-field="costCny" data-id="'+escHtml(x.id)+'" value="'+escHtml(x.cost?.costCny??'')+'" placeholder="0.00"></td><td><input class="profit-input" type="number" min="0" step="0.01" data-field="freightCny" data-id="'+escHtml(x.id)+'" value="'+escHtml(x.cost?.freightCny??'')+'" placeholder="0.00"></td></tr>').join(''):'<tr><td colspan="3" class="empty">'+(profitItems.length?'没有匹配的商品':'当前账户没有读取到在售 Listing')+'</td></tr>';
   const costCnt=$('#profitCostCnt');if(costCnt){costCnt.textContent=String(profitItems.length);costCnt.hidden=!profitItems.length;}
   $('#profitStatus').textContent=profitItems.length
     ? ('已加载 '+profitItems.length+' 个在售 Listing。请填写人民币产品成本与头程，并保存到当前账户。'
@@ -214,7 +214,7 @@ function renderWarehouseStock(){
     const detail=x.variations.flatMap(v=>v.detail.map(d=>({status:d.status,quantity:d.quantity,label:v.label}))).filter(d=>Number(d.quantity)>0);
     const notes=[];if(x.missingInventoryId)notes.push('缺少库存编号');for(const e of x.errors)if(!notes.includes(e))notes.push(e);
     const state=detail.map(d=>'<span class="warehouse-state">'+escHtml(d.status)+' '+escHtml(d.quantity)+(d.label?' · '+escHtml(d.label):'')+'</span>').join('');
-    return '<tr><td><div class="profit-product">'+(x.thumbnail?'<img src="'+escHtml(x.thumbnail)+'" alt="">':'<span class="profit-thumb">ML</span>')+'<div><a target="_blank" rel="noopener" href="'+escHtml(x.permalink)+'">'+escHtml(x.title||('Listing '+x.id))+'</a><small>'+escHtml(x.id)+'</small></div></div></td><td class="warehouse-number">'+(x.available==null?'<span class="warehouse-unknown">待确认</span>':escHtml(x.available))+'</td><td class="warehouse-number">'+(x.notAvailable==null?'—':escHtml(x.notAvailable))+'</td><td>'+(state||'—')+(notes.length?'<small class="warehouse-error">'+notes.map(escHtml).join(' · ')+'</small>':'')+'</td></tr>';
+    return '<tr><td><div class="profit-product">'+(x.thumbnail?'<img src="'+escHtml(imgUrl(x.thumbnail))+'" alt="">':'<span class="profit-thumb">ML</span>')+'<div><a target="_blank" rel="noopener" href="'+escHtml(x.permalink)+'">'+escHtml(x.title||('Listing '+x.id))+'</a><small>'+escHtml(x.id)+'</small></div></div></td><td class="warehouse-number">'+(x.available==null?'<span class="warehouse-unknown">待确认</span>':escHtml(x.available))+'</td><td class="warehouse-number">'+(x.notAvailable==null?'—':escHtml(x.notAvailable))+'</td><td>'+(state||'—')+(notes.length?'<small class="warehouse-error">'+notes.map(escHtml).join(' · ')+'</small>':'')+'</td></tr>';
   }).join(''):'<tr><td colspan="4" class="empty">'+(warehouseRows.length?'没有匹配的 Listing':'当前账户没有检测到平台仓 Listing')+'</td></tr>';
 }
 async function loadWarehouseStock(refresh=false){
@@ -1640,6 +1640,9 @@ function updateOverviewConfig(c) {
    避免再出现「我设的时间到底有没有生效」的疑问。 */
 let reportRuntimeTimer = null;
 function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m])); }
+// 美客多缩略图有时是 http://，在 https 页面上属于混合内容会被浏览器挡掉（表现就是图裂）。
+// mlstatic 两个协议都支持，统一升到 https。
+function imgUrl(u) { return String(u || '').replace(/^http:\/\//i, 'https://'); }
 
 async function loadReportStatus() {
   const panel = $('#reportRuntime'); if (!panel) return;
@@ -2491,7 +2494,7 @@ function renderHubListings(d) {
   const root=$('#hubListingSummary');if(!root)return;const list=d.listings||[],totals=d.totals||{},cur=d.currency||'BRL';
   if(!list.length){root.innerHTML='<div class="empty">所选期间没有 Listing 出单</div>';const n=$('#hubListingCount');if(n)n.textContent='0';const q=$('#hubListingQty');if(q)q.textContent='0';return;}
   const n=$('#hubListingCount'),q=$('#hubListingQty'),period=$('#hubListingPeriod');if(n)n.textContent=fmt(totals.listings??list.length);if(q)q.textContent=fmt(totals.qty||0);if(period&&d.range)period.textContent=d.range.from===d.range.to?d.range.from:d.range.from+' 至 '+d.range.to;
-  const rows=list.slice(0,5).map(x=>{const img=x.thumbnail?'<img src="'+escHtml(x.thumbnail)+'" alt="" loading="lazy" referrerpolicy="no-referrer">':'<span class="hub-thumb">ML</span>';const title=escHtml(x.title||('Listing '+x.id));const item=x.permalink?'<a href="'+escHtml(x.permalink)+'" target="_blank" rel="noreferrer" title="'+title+'">'+title+'</a>':'<span>'+title+'</span>';return '<tr><td><div class="hub-product">'+img+'<div>'+item+'<small>'+escHtml(x.id||'')+'</small></div></div></td><td>'+fmt(x.qty||0)+' 件</td><td>'+fmt(x.orders||0)+' 单</td><td>'+money(x.amount||0,cur)+'</td></tr>';}).join('');
+  const rows=list.slice(0,5).map(x=>{const img=x.thumbnail?'<img src="'+escHtml(imgUrl(x.thumbnail))+'" alt="" loading="lazy" referrerpolicy="no-referrer">':'<span class="hub-thumb">ML</span>';const title=escHtml(x.title||('Listing '+x.id));const item=x.permalink?'<a href="'+escHtml(x.permalink)+'" target="_blank" rel="noreferrer" title="'+title+'">'+title+'</a>':'<span>'+title+'</span>';return '<tr><td><div class="hub-product">'+img+'<div>'+item+'<small>'+escHtml(x.id||'')+'</small></div></div></td><td>'+fmt(x.qty||0)+' 件</td><td>'+fmt(x.orders||0)+' 单</td><td>'+money(x.amount||0,cur)+'</td></tr>';}).join('');
   root.innerHTML='<div class="tw"><table class="hub-list-table"><thead><tr><th>商品 / Listing</th><th>出单件数</th><th>订单数</th><th>销售额</th></tr></thead><tbody>'+rows+'</tbody></table></div><div class="hub-table-more"><span>显示前 '+Math.min(5,list.length)+' 个 · 共 '+fmt(totals.listings??list.length)+' 个 Listing</span><a href="#profit" data-go="profit">查看成本与利润 ↗</a></div>';
 }
 
@@ -2799,7 +2802,7 @@ function renderListings(d) {
 
   const rows = list.map(l => {
     const img = l.thumbnail
-      ? '<img class="lthumb" src="' + escHtml(l.thumbnail) + '" alt="" loading="lazy" onerror="this.style.display=\'none\'">'
+      ? '<img class="lthumb" src="' + escHtml(imgUrl(l.thumbnail)) + '" alt="" loading="lazy" onerror="this.style.display=\'none\'">'
       : '<span class="lthumb" style="display:flex;align-items:center;justify-content:center;color:var(--mut);font-size:10px">无图</span>';
     const title = l.permalink
       ? '<a class="lti" href="' + escHtml(l.permalink) + '" target="_blank" rel="noreferrer">' + escHtml(l.title) + '</a>'

@@ -67,7 +67,9 @@ app.use((req, res, next) => {
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https:",
+    // 缩略图统一升 https（前端 imgUrl），但放行 http: 只是为了别让漏网的一张图整块裂掉；
+    // 在 https 页面里浏览器自己仍会按混合内容拦掉，安全性不受影响
+    "img-src 'self' data: blob: https: http:",
     "font-src 'self' data:",
     "connect-src 'self'",
     "worker-src 'self' blob:",
