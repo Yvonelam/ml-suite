@@ -603,6 +603,8 @@ node dm-mcp.js call search_product_snapshots '{"market_code":"MLB","keyword":"he
 | 脚本 | 干什么 |
 |---|---|
 | `probe-resilience.js` | **连接韧性单测**：指数退避序列（3s→300s 封顶、500 次不放弃）、`probeUrl` 对 200/403/530/超时/连不上的判定。函数是从 `start-public.js` 里抠真身，不复制代码 |
+| `audit-security.js` | **安全体检**：静态扫（GET 里有没有写外部数据、IP 是否可伪造、安全头、密钥是否下发、危险 API、前端转义）+ `--live` 打只读接口（401、CSP、`/api/config` 是否漏密钥、畸形 JSON）。改完任何接口都该跑一遍 |
+| `audit-body-limits.js` | **请求体限额**：全局 256KB / 导出 20MB 是否真的分级、gzip 是否被拒。全部打不存在的路径，零写风险 |
 | `probe-profit.js` | **利润接口诊断**：真实打美客多 API，量运费接口延迟、看返回结构（当初就是它查出 `/shipments/{id}/costs` 不返回币种） |
 | `probe-profit-api.js` | **利润接口端到端**：登录 → 打接口 → 校验「运费缺失」是否为 0、利润是否算得出来、持久缓存是否落库 |
 | `probe-profit-audit.js` | **利润逐行对账**：把明细自己加一遍，验证「收入−销售费−运费−税费−成本 = 利润 = 合计」分毫不差，并打印亏损行/运费为 0 行/未算出行、利润 TOP5 与 BOTTOM5。**怀疑数字不对时先跑它** |
@@ -971,10 +973,53 @@ VERIFY_MERGE=1 node audit-report-range.js 2026-08-22 2026-11-29
 
 ## 安全须知
 
-1. `daily-search-config.json`、`tunnel-config.json`、各类 `*-cache.json`、`push-state.json` 均已被 `.gitignore` 排除，**不要强行 `git add -f` 提交**。
+### 已经做掉的（2026-12-09 全量体检）
+
+| 面 | 现在是怎么做的 |
+|---|---|
+| 账号与密码 | scrypt(64B) + 随机盐；会话是 HMAC-SHA256 签名的 `ml_session`（HttpOnly / SameSite=Lax / https 自动加 Secure），能按账号 `sessionVersion` 一键踢下线 |
+| 登录限流 | 每 IP 10 分钟 12 次。**IP 只认「本机隧道送进来的」`cf-connecting-ip`** —— 以前无条件信任它，等于谁都能自带一个头把限流刷穿（本机 3000 端口也监听局域网） |
+| 账号枚举 | 账号不存在时也照跑一次 scrypt（拿一个假哈希比），响应时间不再泄漏「这个账号有没有」 |
+| 门禁 | 只有 `/api/auth/*`、OAuth 回调、登录页那几张静态资源免登录；其余 `/api/*` 一律 401，页面回登录页。`/admin.html` 判角色时按小写比（Windows 文件系统大小写不敏感，`/ADMIN.HTML` 曾能绕过判角色拿到页面外壳） |
+| 密钥下发 | `/api/config` 里 `smtpPass / mlSecret / mlAccessToken / mlRefreshToken / pushToken / dmApiKey` 一律 `delete`，只回 `xxxSet: true/false`；代理地址里的 `user:pass@` 打码；日志里从不打印 token 明文 |
+| 请求体 | 全局 **256KB**，只有 `/api/ml/profit/report.pdf|.xlsx` 两个导出路由用 20MB；并且统一 `inflate:false`（我们从不收压缩体，顺手掐掉解压炸弹那类问题） |
+| 响应头 | `Content-Security-Policy`（限外域脚本/iframe，`frame-ancestors 'self'`）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: SAMEORIGIN`、`Referrer-Policy: no-referrer`、https 时 `HSTS`；并 `app.disable('x-powered-by')` |
+| XSS | OAuth 回调页是**绕过登录门禁**的 HTML，`?error_description=` 曾经可以直接注入脚本（反射型 XSS，无需登录）—— 现在 title/detail 里所有外部字符串都过 `escapeHtmlEmail()`；前端统一 `escHtml()`，缩略图走 `imgUrl()` 升 https |
+| CSV 注入 | 导出统一 `csvCell()`：`= + - @` 开头的单元格前面加 `'`，否则商品标题能变成 Excel 公式 |
+| 命令执行 | 全仓库没有 `exec` 拼接；子进程一律 `execFile/spawn` + 参数数组；node 路径走 `lib/node-exe.js` |
+| SQL | 广告账本/运费缓存全部 `prepare(...)` 参数绑定，没有字符串拼 SQL |
+
+**依赖已升到**：express 4.22.3 / body-parser 1.20.9 / qs 6.16.2 / proxy-addr 2.0.8 /
+nodemailer 10.6.5 / undici 8.14.1 —— 修掉 body-parser 压缩体 DoS、qs array-limit、
+proxy-addr IP 伪造（这个是 critical）、undici 重试反同步、nodemailer `resolveContent` 越权读文件。
+
+> `npm audit` 还会报 8 条，全在 **exceljs 的依赖树**（archiver / unzipper / uuid / glob / rimraf）。
+> 我们只用 exceljs **写** xlsx，从来不解析外来压缩包，unzipper 的 Zip Slip 根本走不到；
+> 而它给的「修复」是把 exceljs 降到 1.7.0，那是倒退。**这是明知故留**，不是漏了。
+
+### 明知不做的（写清楚免得以后反复纠结）
+
+- 端口 3000 仍然监听 `0.0.0.0`（要能从局域网/其他机器看）；安全靠的是上面的门禁，不是网络位置。
+- 每账号的 `mlAccessToken` 等明文存在 `auth-data/configs/<uid>.json`（本机自用，文件权限已收紧到 600）；
+  要更严得上系统级加密，收益和成本不成正比。
+- OAuth 的 `state` 只存内存：进程重启就失效，重新点一次授权即可（不落盘反而少一份可泄漏的东西）。
+- 退出登录只清 cookie，不吊销已签发的 token（token 30 天有效）；要强制失效就在账号里改密码或提 `sessionVersion`。
+
+### 体检脚本
+
+```bash
+node audit-security.js --live    # 静态扫 + 只读打接口（安全头、401、密钥泄漏、CSP、CSV…）
+node audit-body-limits.js        # 请求体限额是否真的分级（1MB 打普通接口应当 413）
+```
+
+### 仍然要注意的
+
+1. `daily-search-config.json`、`tunnel-config.json`、`auth-data/`、各类 `*-cache.json`、`push-state.json` 均已被 `.gitignore` 排除，**不要强行 `git add -f` 提交**。
 2. `push-to-github.bat` 同样被排除（本机自用脚本，含个人仓库地址）。
 3. 若曾不小心提交过真实凭据，**改代码不够，必须去对应平台吊销并重新签发**（Git 历史里的记录仍在）。
-4. 公网开放时建议设置 `accessPassword`，避免工作台被扫到。
+4. ⚠️ **远端仓库 `github.com/Yvonelam/ml-suite` 目前是 public**。源码里没有密钥（已把历史一起扫过），
+   但实现细节和部署域名对所有人可见。不希望这样就去仓库 Settings → 改成 Private，
+   并记住：改成公开之前，任何 token 都不能进被跟踪的文件。
 
 ---
 
