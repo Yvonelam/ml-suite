@@ -72,8 +72,7 @@ const DEFAULT_CONFIG = {
   proxy:process.env.HTTPS_PROXY||process.env.HTTP_PROXY||'http://127.0.0.1:7897',
   scheduleEnabled:false,scheduleHour:14,scheduleMinute:0,smtpHost:'smtp.qq.com',smtpPort:465,smtpUser:'',smtpPass:'',
   mlAppId:'',mlSecret:'',mlAccessToken:'',mlRefreshToken:'',mlTokenExpireAt:0,mlUserId:'',mlSite:'',mlRedirectUri:'',mlPkce:false,
-  mlAdvertiserId:'',mlAdvertiserSite:'',pushToken:'',pushEnabled:false,pushIntervalMin:5,pushClaims:true,dmApiKey:'',dmHotSite:'MLB',dmHotTtlHours:24,
-  dmHotKeywords:[{k:'fone de ouvido bluetooth',z:'蓝牙耳机'},{k:'headset gamer',z:'游戏耳机'},{k:'fone de ouvido com fio',z:'有线耳机'},{k:'fone de ouvido jbl',z:'JBL 耳机'},{k:'fone de ouvido cancelamento de ruido',z:'降噪耳机'}]
+  mlAdvertiserId:'',mlAdvertiserSite:'',pushToken:'',pushEnabled:false,pushIntervalMin:5,pushClaims:true,dmApiKey:'',
 };
 function accountConfigPath(id){const k=String(id||'admin');if(!/^[A-Za-z0-9_-]{1,64}$/.test(k))throw Error('非法账号标识');return path.join(AUTH_CONFIG_DIR,k+'.json');}
 function readLegacyConfig(){try{return JSON.parse(fs.readFileSync(LEGACY_CONFIG_PATH,'utf8'));}catch{return {};}}
@@ -4585,142 +4584,6 @@ app.post('/api/push/check', async (req, res) => {
   } catch (e) { sendMlError(res, e); }
 });
 
-// ==================== 大麦数据（MCP）：真实热搜词 ====================
-// 数据源：dm-client.js → 大麦 MCP 的 search_product_snapshots
-//        （按「站点 + 关键词」搜商品，sort_by=sales_30d 降序）
-// 热度口径：该关键词 Top100 商品的「近30天销量合计」，归一化到 0-100。
-// 关键约束：单次 MCP 调用实测约 25 秒，所以接口永远只回缓存；
-//          缓存过期时在后台异步刷新，绝不阻塞 HTTP 请求。
-const dmClient = require('./dm-client');
-
-const DM_HOT_FORCE_MIN_MS = 5 * 60 * 1000;   // 手动刷新的最小间隔，防止误点连刷白扣积分
-
-const dmHotMemByUser=new Map();
-const dmHotBusyByUser=new Set();
-function dmBusy(){return dmHotBusyByUser.has(auth.currentUserId());}
-let dmHotTimer = null;
-
-function loadDmHot() {
-  const id=auth.currentUserId();if(dmHotMemByUser.has(id))return dmHotMemByUser.get(id);
-  let d=null;try{d=JSON.parse(fs.readFileSync(privateDataFile('dm-hot-cache.json'),'utf8'));}catch{}
-  dmHotMemByUser.set(id,d);return d;
-}
-function saveDmHot(snap) {
-  dmHotMemByUser.set(auth.currentUserId(),snap);
-  try { fs.writeFileSync(privateDataFile('dm-hot-cache.json'), JSON.stringify(snap, null, 2), 'utf8'); } catch (e) { }
-}
-function dmHotTtlHours(cfg) {
-  const h = Number(cfg.dmHotTtlHours);
-  return (Number.isFinite(h) && h > 0) ? h : 12;
-}
-function dmHotSiteName(cfg) { return cfg.dmHotSite || 'MLB'; }
-function dmHotKeywordList(cfg) {
-  const l = Array.isArray(cfg.dmHotKeywords) ? cfg.dmHotKeywords.filter(x => x && x.k) : [];
-  return l.length ? l : DEFAULT_CONFIG.dmHotKeywords;
-}
-function dmHotStale(cfg) {
-  const s = loadDmHot();
-  if (!s || !s.at || !Array.isArray(s.items) || !s.items.length) return true;
-  if (s.site !== dmHotSiteName(cfg)) return true;
-  return (Date.now() - s.at) > dmHotTtlHours(cfg) * 3600 * 1000;
-}
-
-async function refreshDmHot(reason) {
-  if (dmBusy()) return { ok: false, busy: true };
-  const cfg = loadConfig();
-  const site = dmHotSiteName(cfg);
-  const list = dmHotKeywordList(cfg);
-  dmHotBusyByUser.add(auth.currentUserId());
-  const t0 = Date.now();
-  console.log(`[大麦] 开始刷新热搜词（${reason}）：${list.length} 个关键词 @ ${site}`);
-  try {
-    const items = [];
-    let failed = 0;
-    for (const item of list) {
-      try {
-        const r = await dmClient.callTool('search_product_snapshots', {
-          market_code: site, keyword: item.k,
-          sort_by: 'sales_30d', sort_order: 'desc', limit: 100, page: 1,
-        }, cfg.dmApiKey);
-        const recs = (r && r.records) || [];
-        const sales30 = recs.reduce((s, x) => s + (Number(x.orders_last_30_days) || 0), 0);
-        items.push({
-          keyword: item.k,
-          label: item.z || '',
-          listings: (r && r.matched_count) || 0,
-          sales30d: sales30,
-          avgPrice: recs.length
-            ? Math.round(recs.reduce((s, x) => s + (Number(x.selling_price) || 0), 0) / recs.length * 100) / 100
-            : 0,
-          topProduct: recs[0] ? String(recs[0].product_name || '').slice(0, 90) : '',
-        });
-      } catch (e) {
-        failed++;
-        console.warn(`[大麦] 关键词「${item.k}」查询失败：${e.message}`);
-      }
-    }
-    if (!items.length) throw new Error('全部关键词查询失败');
-    const mx = Math.max(...items.map(i => i.sales30d)) || 1;
-    items.forEach(i => { i.heat = Math.max(1, Math.round(100 * i.sales30d / mx)); });
-    items.sort((a, b) => b.heat - a.heat);
-    const snap = { at: Date.now(), site, ttlHours: dmHotTtlHours(cfg), cost: items.length, items };
-    saveDmHot(snap);
-    console.log(`[大麦] 热搜词刷新完成：${items.length} 条成功 / ${failed} 条失败，耗时 ${Math.round((Date.now() - t0) / 1000)}s`);
-    return { ok: true, snapshot: snap };
-  } catch (e) {
-    console.warn('[大麦] 热搜词刷新失败：' + e.message);
-    return { ok: false, error: e.message };
-  } finally {
-    dmHotBusyByUser.delete(auth.currentUserId());
-  }
-}
-
-// 定时兜底：每 10 分钟看一次缓存是否过期（不会每次都扣积分）
-function scheduleDmHot() {
-  if (dmHotTimer) clearInterval(dmHotTimer);
-  dmHotTimer = setInterval(() => {
-    const cfg = loadConfig();
-    if (dmHotStale(cfg) && !dmBusy()) refreshDmHot('定时刷新').catch(() => { });
-  }, 10 * 60 * 1000);
-  if (dmHotTimer.unref) dmHotTimer.unref();
-}
-
-// 读缓存（立即返回）；过期则后台刷新。?force=1 手动刷新（有 5 分钟保护）
-app.get('/api/dm/hot-keywords', (req, res) => {
-  try {
-    const cfg = loadConfig();
-    const snap = loadDmHot();
-    const stale = dmHotStale(cfg);
-    const lastAt = (snap && snap.at) || 0;
-    const canForce = req.query.force === '1' && (Date.now() - lastAt) > DM_HOT_FORCE_MIN_MS;
-    if ((stale || canForce) && !dmBusy()) {
-      refreshDmHot(canForce ? '手动刷新' : '缓存过期').catch(() => { });
-    }
-    res.json({
-      ok: true,
-      site: (snap && snap.site) || dmHotSiteName(cfg),
-      updatedAt: lastAt,
-      ttlHours: dmHotTtlHours(cfg),
-      cost: (snap && snap.cost) || dmHotKeywordList(cfg).length,
-      refreshing: !!(dmBusy() || stale),
-      source: '大麦数据 MCP · search_product_snapshots',
-      items: (snap && snap.items) || [],
-    });
-  } catch (e) {
-    res.status(500).json({ ok: false, error: e.message });
-  }
-});
-
-// 查大麦额度（免费，不扣积分）
-app.get('/api/dm/quota', async (req, res) => {
-  try {
-    const cfg = loadConfig();
-    res.json({ ok: true, ...(await dmClient.quota(cfg.dmApiKey)) });
-  } catch (e) {
-    res.status(500).json({ ok: false, error: e.message });
-  }
-});
-
 // ==================== 美客多 OAuth 授权（一键拿 access_token / refresh_token） ====================
 // 授权码流程：/api/ml/oauth/start → 美客多登录授权 → /api/ml/oauth/callback 自动换 Token 并落盘
 const ML_OAUTH_STATES = new Map(); // state -> { at, site, verifier }
@@ -5184,8 +5047,6 @@ const server = app.listen(PORT, () => {
   // 启动微信提醒监控：给所有已审批账号各排一份（各自只在自己配置开启时才真正排期）
   scheduleAllPushMonitors();
   scheduleAllQuestionAutoReplyMonitors();
-  // 大麦热搜词：只在缓存过期时后台刷新（不阻塞启动，也不重复扣积分）
-  scheduleDmHot();
   const config = loadConfig();
   if (config.scheduleEnabled) {
     console.log(`  定时调度已启用: 每日 ${config.scheduleHour}:${String(config.scheduleMinute).padStart(2, '0')} (北京时间)`);
