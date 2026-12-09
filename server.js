@@ -65,7 +65,10 @@ app.use((req, res, next) => {
   res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
+    // 'unsafe-eval' 是给箱唛视图里的 pdf.js 用的：它渲染页面时用 new Function 生成字形代码，
+    // 掐掉这个指令 PDF 预览就白屏。注意 script-src 已经有 'unsafe-inline'（页面里有内联脚本），
+    // 所以这里再加 eval 并不额外放大 XSS 面 —— CSP 在这个项目里主要挡的是「外域脚本」和「被 iframe 套」。
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
     "style-src 'self' 'unsafe-inline'",
     // 缩略图统一升 https（前端 imgUrl），但放行 http: 只是为了别让漏网的一张图整块裂掉；
     // 在 https 页面里浏览器自己仍会按混合内容拦掉，安全性不受影响
