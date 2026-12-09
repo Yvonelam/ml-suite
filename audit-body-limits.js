@@ -56,7 +56,8 @@ function post(ck, p, payload, extraHeaders = {}) {
   console.log('  登录 OK\n');
 
   // 1) 导出路由：1MB 应该能进到业务逻辑（400 缺报告内容，或 200）
-  const big = JSON.stringify({ html: '<!DOCTYPE html>' + 'x'.repeat(1024 * 1024) });
+  //    故意不带 <!DOCTYPE html>：路由会立刻回 400，不去真的开 Chrome 生成 PDF
+  const big = JSON.stringify({ html: 'x'.repeat(1024 * 1024) });
   const a = await post(ck, '/api/ml/profit/report.pdf', big);
   ok(a.code !== 413, '报告导出仍能收 1MB body（不是 413）', 'code=' + a.code + ' ' + a.body.slice(0, 80));
 

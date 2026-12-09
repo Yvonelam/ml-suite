@@ -607,6 +607,8 @@ app.get('/api/config', (req, res) => {
     delete safe.mlRefreshToken;
     delete safe.pushToken;
     delete safe.dmApiKey;
+    // 代理地址里可能带 user:password@，别原样吐给浏览器（前端也用不到这个字段）
+    if (safe.proxy) safe.proxy = String(safe.proxy).replace(/\/\/[^/@]*@/, '//***@');
     res.json({
       ...safe,
       smtpPassSet: !!config.smtpPass,

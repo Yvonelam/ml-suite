@@ -112,7 +112,10 @@ function createAuth(express, opts) {
     if(['/login.html','/auth.js','/auth.css','/admin.js','/favicon.svg','/favicon-16.png','/favicon-32.png','/apple-touch-icon.png'].includes(req.path))return next();
     const u=sessionUser(req);
     if(!u){if(req.path.startsWith('/api/'))return res.status(401).json({error:'需要登录',loginRequired:true});return res.sendFile(path.join(opts.publicDir,'login.html'));}
-    if(req.path==='/admin.html'&&u.role!=='admin')return res.status(403).send('无权访问');
+    // ⚠️ 要按小写比：Windows 文件系统大小写不敏感，/ADMIN.HTML 会被 express.static
+    //    照常吐出去，而这里如果用 === 判就漏了 —— 普通账号能拿到管理员页面外壳
+    //    （虽然里面的接口仍然 403，但没必要给他看）。
+    if (req.path.toLowerCase()==='/admin.html'&&u.role!=='admin')return res.status(403).send('无权访问');
     req.user=u;res.setHeader('Cache-Control','no-store, no-cache, must-revalidate, max-age=0');res.setHeader('Pragma','no-cache');
     return runAsUser(u.id,next);
   }

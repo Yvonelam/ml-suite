@@ -379,11 +379,15 @@ async function loadQuant(refresh = false) {
     if (quantView.queued) { quantView.queued = false; loadQuant(); }
   }
 }
-function quantCsvCell(v) {
+function csvCell(v) {
   if (v === null || v === undefined) return '';
-  const s = String(v);
-  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  let s = String(v);
+  // Excel / WPS / Numbers 会把以 = + - @ 开头的单元格当公式（CSV 注入）。
+  // 商品标题、买家昵称这些文字是外部写进来的，必须先把这股劲卸掉。
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
+function quantCsvCell(v) { return csvCell(v); }
 function downloadQuantCsv() {
   const d = quantView.data, tab = QUANT_TABS[quantView.tab];
   if (!d) { toast('请先读取数据'); return; }
@@ -1259,7 +1263,7 @@ function renderPagination(el, total, cur, cb) {
 $('#singleExport').onclick = () => {
   if (!currentResults.length) return toast('暂无数据可导出', 'err');
   const headers = ['总排名', '页码', '页内位次', '产品标题', '价格', '币种', '卖家', '商品链接', '商品ID'];
-  const rows = currentResults.map(r => [r.overallRank, r.page, r.rankInPage, `"${r.title.replace(/"/g, '""')}"`, r.priceDisplay || r.price, r.currency, `"${(r.seller || '').replace(/"/g, '""')}"`, r.link, r.id]);
+  const rows = currentResults.map(r => [r.overallRank, r.page, r.rankInPage, r.title, r.priceDisplay || r.price, r.currency, (r.seller || ''), r.link, r.id]);
   downloadCSV('美客多搜索_' + currentKeyword + '_' + brToday() + '.csv', headers, rows);
 };
 
@@ -1315,7 +1319,7 @@ function renderBatchResults(data) {
 $('#batchExport').onclick = () => {
   if (!currentBatchResults.length) return toast('暂无数据可导出', 'err');
   const headers = ['序号', '状态', '页码', '页内位次', '总排名', '搜索的产品标题', '匹配的实际标题', '价格', '币种', '卖家', '匹配数', '商品链接'];
-  const rows = currentBatchResults.map(r => [r.index, r.found ? '已找到' : '未找到', r.page || '', r.rankInPage || '', r.overallRank || '', `"${r.searchTitle.replace(/"/g, '""')}"`, `"${(r.matchedTitle || '').replace(/"/g, '""')}"`, r.priceDisplay || '', r.currency, `"${(r.seller || '').replace(/"/g, '""')}"`, r.matchCount, r.link || '']);
+  const rows = currentBatchResults.map(r => [r.index, r.found ? '已找到' : '未找到', r.page || '', r.rankInPage || '', r.overallRank || '', r.searchTitle, (r.matchedTitle || ''), r.priceDisplay || '', r.currency, (r.seller || ''), r.matchCount, r.link || '']);
   downloadCSV('美客多批量搜索_' + currentBatchKeyword + '_' + brToday() + '.csv', headers, rows);
 };
 
@@ -1477,23 +1481,24 @@ $('#multiExport').onclick = () => {
   const headers = ['站点', '关键词', '总结果数', '已扫描', '目标命中数', '最佳排名', '最佳页码', '最佳页内位次', '目标产品标题', '首位商品标题', '首位商品价格', '首位商品链接', '错误'];
   const rows = multiRows.map(r => {
     const best = multiBest(r);
-    return [r.siteName, `"${r.keyword.replace(/"/g, '""')}"`, r.error ? '' : r.totalResults, r.error ? '' : r.resultsCount,
+    return [r.siteName, r.keyword, r.error ? '' : r.totalResults, r.error ? '' : r.resultsCount,
       multiTargets.length ? r.targets.filter(t => t.found).length : '', best ? best.rank : '', best ? best.page : '', best ? best.rankInPage : '',
-      `"${(best ? best.matchedTitle : '').replace(/"/g, '""')}"`,
-      `"${((r.results[0] && r.results[0].title) || '').replace(/"/g, '""')}"`,
-      (r.results[0] && (r.results[0].priceDisplay || r.results[0].price)) || '', (r.results[0] && r.results[0].link) || '', `"${r.error.replace(/"/g, '""')}"`];
+      (best ? best.matchedTitle : ''),
+      ((r.results[0] && r.results[0].title) || ''),
+      (r.results[0] && (r.results[0].priceDisplay || r.results[0].price)) || '', (r.results[0] && r.results[0].link) || '', r.error];
   });
   downloadCSV('美客多多关键词_' + brToday() + '.csv', headers, rows);
 };
 $('#multiExportMatrix').onclick = () => {
   if (!multiTargets.length) return toast('没有目标产品，无法导出矩阵', 'err');
-  const headers = ['站点', '关键词', ...multiTargets.map(t => `"${t.replace(/"/g, '""')}"`)];
-  const rows = multiRows.map(r => [r.siteName, `"${r.keyword.replace(/"/g, '""')}"`, ...r.targets.map(t => t.found ? `${t.rank}（P${t.page}·${t.rankInPage}）` : '未进前' + (r.pagesSearched || 0) + '页')]);
+  const headers = ['站点', '关键词', ...multiTargets.map(t => t)];
+  const rows = multiRows.map(r => [r.siteName, r.keyword, ...r.targets.map(t => t.found ? `${t.rank}（P${t.page}·${t.rankInPage}）` : '未进前' + (r.pagesSearched || 0) + '页')]);
   downloadCSV('美客多关键词排名矩阵_' + brToday() + '.csv', headers, rows);
 };
 
 function downloadCSV(name, headers, rows) {
-  const csv = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+  // 每个单元格统一走 csvCell：既处理逗号/引号，也挡掉「=cmd|...」这类公式注入
+  const csv = '\uFEFF' + [headers.map(csvCell).join(','), ...rows.map(r => r.map(csvCell).join(','))].join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a'); a.href = url; a.download = name; a.click();

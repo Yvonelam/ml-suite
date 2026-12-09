@@ -139,6 +139,12 @@ function checkHardcodedSecrets() {
 }
 
 /* ---------------- 6. 前端转义覆盖 ---------------- */
+// 这几处看着没转义，但插进去的全是数组下标 / 数字，构不成注入点，列出来免得每次误报：
+const SAFE_INNER_HTML = [
+  /innerHTML\s*=\s*`<defs>/,                    // 折线图渐变（坐标数字）
+  /tip\.innerHTML\s*=/,                         // 图表提示（下标 + 数字）
+  /innerHTML\s*=\s*`<span class="no">\$\{i \+ 1\}<\/span>`/,   // 箱唛页码
+];
 function checkEscape() {
   const src = read('public/app.js');
   const lines = src.split(/\r?\n/);
@@ -147,6 +153,7 @@ function checkEscape() {
     if (!/innerHTML\s*=/.test(line)) return;
     if (!/\$\{/.test(line)) return;
     if (/escHtml|fmtNum|priceStr|fmtDate|String\(|\.length|Math\.|toFixed/.test(line)) return;
+    if (SAFE_INNER_HTML.some(re => re.test(line))) return;
     risky++;
     add('中', 'public/app.js:' + (i + 1), 'innerHTML 里有未转义的插值', line.trim().slice(0, 110));
   });
@@ -177,8 +184,8 @@ function checkHardening() {
   const a = read('auth.js');
 
   // 大 body 只给报告导出
-  const big = /express\.json\(\{\s*limit:\s*'20mb'\s*\}\)/.test(s);
-  const small = /express\.json\(\{\s*limit:\s*'256kb'\s*\}\)/.test(s);
+  const big = /express\.json\(\{[^}]*limit:\s*'20mb'/.test(s);
+  const small = /express\.json\(\{[^}]*limit:\s*'256kb'/.test(s);
   const gated = /BIG_BODY_PATHS/.test(s);
   if (!(big && small && gated)) add('中', 'server.js', '全局 JSON body 限额没有分级（未登录接口也能一次吃 20MB）', '期望：全局 256kb，只有报告导出用 20mb');
   if (/app\.use\(express\.json\(\{\s*limit:\s*'20mb'\s*\}\)\)/.test(s)) add('高', 'server.js', '又回到全局 20MB 了', 'unauthenticated DoS');
