@@ -89,8 +89,8 @@ app.use((req, res, next) => {
 // 限额分两档：只有「报告导出」真的会把整个区间的订单明细 POST 回来（几 MB），
 // 其余接口（尤其是**未登录就能打的 /api/auth/login**）一律 256KB —— 以前全局开 20MB，
 // 等于给任何人一个「一次 POST 20MB 进内存」的按钮。
-const jsonSmall = express.json({ limit: '256kb' });
-const jsonBig = express.json({ limit: '20mb' });
+const jsonSmall = express.json({ limit: '256kb', inflate: false });
+const jsonBig = express.json({ limit: '20mb', inflate: false });
 // 这两个路由自己挂 jsonBig，所以全局这层要跳过它们（否则先被 256KB 挡掉）
 const BIG_BODY_PATHS = new Set(['/api/ml/profit/report.pdf', '/api/ml/profit/report.xlsx']);
 app.use((req, res, next) => (BIG_BODY_PATHS.has(req.path) ? next() : jsonSmall(req, res, next)));
@@ -99,6 +99,9 @@ app.use((err, req, res, next) => {
   const isParseErr = err && (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && 'body' in err));
   if (isParseErr) return res.status(400).json({ ok: false, error: '请求体不是合法的 JSON' });
   if (err && err.type === 'entity.too.large') return res.status(413).json({ ok: false, error: '请求体过大' });
+  // body-parser 的其它 4xx（比如 Content-Encoding: gzip 被 inflate:false 拒掉）原样转成 JSON，
+  // 别掉到全局 500 里，前端和日志都会看不懂
+  if (err && err.status >= 400 && err.status < 500) return res.status(err.status).json({ ok: false, error: '请求不被接受：' + (err.message || err.type || '') });
   next(err);
 });
 
