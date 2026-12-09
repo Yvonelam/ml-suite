@@ -20,7 +20,7 @@
 | （看板） | 运营数据中心 | 订单概览、销售额、Listing、广告（含分时）、问答、售后索赔 |
 | （看板） | 产品利润 | 按订单算利润（佣金 / 尾程运费 / 税费 / 成本头程全拆开），**按「系列 / 型号」自动合并**：从标题里认出 U3 / BW06 / HG04L 这类型号（`lib/series.js`），同型号的不同颜色、不同变体合并成一条，订单与利润一起合计，页面上只显示系列名不铺长标题；**系列合计保留，卡内可展开看每个变体的单量**（`▸ N 个变体 · 看各自单量`，支持一键全展开）。四个导出按钮：**📄 PDF**（A4 横向，含三张图表）、**📊 Excel**（四张工作表：系列利润 / 订单明细 / 变体销量 / 口径与汇率）、**🌐 HTML 报告**（单个自包含文件，离线可看）、**⬇ CSV**（只有系列汇总）。三张图表分别是各系列出单件数 / 各系列利润（零轴居中）/ 收入对比成本。区间支持 **当天 / 近 7 天 / 近 30 天 / 近 90 天 / 近一年 / 今年 / 自定义**，超过 90 天自动按 30 天一段切开查询再合并（广告费在长区间不统计，见 FAQ） |
 | （看板） | 产品量化 | 按 [`产品量化表`] 的口径导出「商品×天 / 店铺×天 / 商品汇总」三张表，可筛日期、可下载 CSV（Excel 直接打开不乱码） |
-| （集成） | 大麦数据 MCP | 拉取**真实热搜词**，写入「实时热搜词」面板 |
+| ~~（集成）~~ | ~~大麦数据 MCP~~ | **2026-12-09 已下线**（额度用尽）：概览页的「热搜机会」卡片、`/api/dm/*` 接口、24 小时定时刷新全部移除。`dm-client.js` / `dm-mcp.js` 留作手动命令行工具，站点不再依赖 |
 | （集成） | 每日报表 | 定时抓取排名 → 通过 SMTP 邮件推送 |
 | （集成） | PushPlus 推送 | 新问答 / 新售后实时推送到微信（已被自动回复的问答会标「已自动回复 · 无需处理」） |
 
@@ -232,8 +232,7 @@ node handoff.js shots    # 只截图（也可 node shots.js hub ads 只截指定
 | `smtpHost/Port/User/Pass` | 每日报表发信用的 SMTP（Gmail 用**授权码**，不是登录密码） |
 | `mlAppId/mlSecret` | 美客多开发者应用凭据（OAuth） |
 | `mlAccessToken/mlRefreshToken` | 美客多 OAuth 令牌（由 `/api/ml/oauth/start` 流程自动写入） |
-| `dmApiKey` | **大麦数据 MCP** 的 API Key（用于拉取真实热搜词） |
-| `dmHotTtlHours` | 热搜词缓存有效期（小时），默认 `24` = 一天刷新一次 |
+| `dmApiKey` | 大麦数据 MCP 的 API Key（**2026-12-09 起站点不再使用**，仅 `dm-mcp.js` 命令行手动查时用） |
 | `pushToken/pushEnabled` | PushPlus 推送令牌与开关 |
 | `accessPassword` | 工作台访问密码（留空则不校验） |
 
@@ -478,8 +477,6 @@ M public/index.html
 | GET | `/api/ml/claims`·`/api/ml/claims/:id` | 售后索赔列表 / 详情（**列表还会并回 `postSale`：Pós-venda 未读私信**） |
 | GET | `/api/ml/product-quant` | **产品量化**：`?from=&to=&item=&refresh=1` → `items` / `daily`（商品×天，含逐日广告明细）/ `storeDaily`（店铺×天）/ `totals` / `fx`（利润核算汇率）。取消单剔除；广告三种口径：账户日汇总、区间按商品、**逐日 ads/search 得商品×天**（不摊派，合计与账户对得上） |
 | POST | `/api/ml/claims/:id/reply`·`/ignore` | 回复 / 忽略索赔 |
-| GET | `/api/dm/hot-keywords` | **真实热搜词**（只读缓存，`?force=1` 强制后台刷新） |
-| GET | `/api/dm/quota` | 大麦数据额度（免费接口） |
 | GET | `/api/ml/oauth/start`·`/callback` | 美客多 OAuth 授权流程 |
 | POST | `/api/push/test`·`/check` | PushPlus 测试 / 立即检查（`?only=questions\|claims`、`?preview=1` 只渲染不发） |
 | POST | `/api/send-report` | 手动触发邮件报表 |
@@ -514,7 +511,9 @@ M public/index.html
 
 ---
 
-## 大麦数据（MCP）集成
+## 大麦数据（MCP）· 已下线，仅留命令行
+
+> **2026-12-09**：账号额度用尽，站点侧已整体移除 —— 概览页「热搜机会」卡片、`/api/dm/hot-keywords`、`/api/dm/quota`、24 小时定时刷新全部删掉（`scheduleDmHot()` 不再调用）。下面这些只对**手动命令行**有效，不影响页面。
 
 - 端点：`https://mcp.damaishuju.com/tools/mcp`（Streamable HTTP，协议 `2024-11-05`）
 - 鉴权：请求头 `X-API-Key`（值来自配置的 `dmApiKey`）
@@ -527,8 +526,8 @@ node dm-mcp.js quota                    # 查额度（免费）
 node dm-mcp.js call search_product_snapshots '{"market_code":"MLB","keyword":"headset gamer","limit":100}'
 ```
 
-- **热度口径**：对某关键词 Top100 商品求 `orders_last_30_days` 之和，归一化到 `0–100`；`matched_count` 上报时封顶 `10000`。
-- **成本控制**：单次调用约 25 秒、约 5 积分。因此 `/api/dm/hot-keywords` **永远只回缓存**，过期才在后台异步刷新（默认 24 小时一轮 ≈ 5 积分/天），绝不阻塞接口。
+- **热度口径**（留着有用，将来恢复时照这个算）：对某关键词 Top100 商品求 `orders_last_30_days` 之和，归一化到 `0–100`；`matched_count` 上报时封顶 `10000`。
+- **成本**：单次调用约 25 秒、约 5 积分。这也是当初必须「只回缓存 + 后台异步刷新」的原因 —— 直接挂在页面上会被点爆。
 
 ---
 
