@@ -29,6 +29,13 @@ const fs = require('fs');
 const path = require('path');
 const net = require('net');
 
+/* ---- 别用 process.execPath 直接 spawn ----
+ * WorkBuddy 升级会把托管 node 的版本目录改名删除（22.22.2-6 → .22.22.2-6.deleting.xxx），
+ * 而我们自己还在旧进程里活着，process.execPath 指着已不存在的文件。
+ * 2026-12-08 02:22 就是这样：看门狗在跑，但「拉起启动器」一律 ENOENT，等于没有看门狗。
+ * lib/node-exe.js 负责每次重新挑一个真实存在的 node。 */
+const { nodeExe, describe } = require('./lib/node-exe');
+
 /* ---- 不许静默死掉 ----
  * 2026-10-19 06:21 这个看门狗就是这么消失的：日志停在「启动器在跑但端口不通（第 1/2 次）」，
  * 之后什么都没有，也没人知道它已经不在了。结果 10-24 11:40 服务一被硬杀，
@@ -110,7 +117,7 @@ function launch(reason) {
   let fd = null;
   try { fd = fs.openSync(LOG, 'a'); } catch (e) { }
 
-  const child = spawn(process.execPath, [path.join(ROOT, 'start-public.js')], {
+  const child = spawn(nodeExe(), [path.join(ROOT, 'start-public.js')], {
     cwd: ROOT,
     detached: true,          // 独立于看门狗存活
     windowsHide: true,       // 不弹黑框
@@ -133,7 +140,7 @@ function ensureAutosync() {
   if (pid > 0 && pidAlive(pid)) return;
   try { fs.unlinkSync(AUTOSYNC_PID); } catch (e) { }   // 清掉陈旧 pid，否则新进程会以为自己重复启动
   try {
-    const child = spawn(process.execPath, [SYNC_SCRIPT], {
+    const child = spawn(nodeExe(), [SYNC_SCRIPT], {
       cwd: ROOT, env: process.env,
       detached: true,
       windowsHide: true,
@@ -190,5 +197,6 @@ async function check() {
 }
 
 log('看门狗已启动（PID ' + process.pid + '），每 ' + (CHECK_MS / 1000) + ' 秒做一次「启动器进程 + 端口 ' + PORT + ' + 自动同步」体检。');
+log('node 运行时：' + describe());
 check();
 setInterval(check, CHECK_MS);

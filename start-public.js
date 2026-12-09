@@ -17,6 +17,9 @@ const path = require('path');
 const net = require('net');
 const http = require('http');
 const { createWatcher } = require('./hot-reload');
+// 重启服务/拉起同步时不要直接用 process.execPath —— WorkBuddy 升级会把托管 node
+// 的版本目录删掉，而我们还活在旧进程里，spawn 会 ENOENT（详见 lib/node-exe.js）
+const { nodeExe } = require('./lib/node-exe');
 
 const ROOT = __dirname;
 const PORT = process.env.PORT || 3000;
@@ -154,7 +157,7 @@ function shutdown() {
 function startServer() {
   restarting = false;
   console.log('[1/2] 正在启动本地服务 http://127.0.0.1:' + PORT + ' ...');
-  server = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
+  server = spawn(nodeExe(), [path.join(ROOT, 'server.js')], {
     cwd: ROOT,
     env: { ...process.env, PORT },
     stdio: 'inherit',
@@ -489,7 +492,7 @@ function startAutosync() {
     }
   } catch (e) { }
   try {
-    const child = spawn(process.execPath, [script], {
+    const child = spawn(nodeExe(), [script], {
       cwd: ROOT, env: process.env,
       detached: true,        // 独立于启动器存活
       windowsHide: HIDE_CHILD_WINDOWS,

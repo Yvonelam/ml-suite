@@ -291,6 +291,30 @@ node handoff.js shots    # 只截图（也可 node shots.js hub ads 只截指定
 > ⚠️ 为什么不能靠 `spawn(detached:true)` 就够了：**Windows Job Object 里 detached 逃不出去。**
 > 从某个终端/会话里拉起的进程，只要那个会话的 Job 关闭，整棵树都会被带走——
 > `detached` 只在 POSIX 上真正独立。所以持久化必须交给 Task Scheduler，不能挂在交互式会话下。
+>
+> ⚠️ **绝不能写死 node 的版本目录（2026-12-08 教训）。**
+> 本机的 node 是 WorkBuddy 托管的：`%USERPROFILE%\.workbuddy\binaries\node\versions\22.23.4-6\node.exe`。
+> WorkBuddy 一升级，这个版本目录就被改名成 `.22.22.2-6.deleting.xxxx` 然后删掉。
+> 于是两句写死的旧版本号（`autostart.vbs` 第 1 段、`开机自启-开启.bat` 的 `NODE_EXE`）全指向不存在的文件，
+> 而**看门狗自己又还活在旧进程里，`process.execPath` 也指着那个已删除的路径** ——
+> 日志里只留下这么两行，之后服务就没人管了：
+>
+> ```
+> [看门狗] 已拉起 start-public（PID undefined）。
+> [看门狗] 拉起 start-public 失败：spawn ...\versions\22.22.2-6\node.exe ENOENT
+> ```
+>
+> 现在四处统一改成「**每次 spawn 前重新找一个真实存在的 node**」：
+>
+> | 位置 | 做法 |
+> |---|---|
+> | `lib/node-exe.js` | 唯一实现：自己（若还在）→ 托管运行时里版本号最大且非 `.` 开头残留 → 系统 node → PATH → `'node'` |
+> | `autostart-watchdog.js` / `start-public.js` | 所有 `spawn(...)` 第一个参数都改成 `nodeExe()`，不再用 `process.execPath` |
+> | `autostart.vbs` | 遍历 `versions\*`，跳过 `.` 开头的残留目录，按版本号取最大 |
+> | `开机自启-开启.bat` | `dir /b /ad /o-n` 倒序取第一个真实存在 `node.exe` 的目录（计划任务的 `-Execute` 就是它） |
+>
+> 回归探针：`node probe-node-exe.js`（27 项）。它会在进程内把 `process.execPath` 改成那条死路径，
+> 复现 12-08 的事故，再验证仍是能真的 spawn 出一个 node —— 光「返回了个字符串」不算通过。
 
 **关键设计：永不放弃。** 早期版本是「1 分钟内重启超过 10 次就放弃」——网络抖动一分钟，服务就永久下线，必须人工重启。现在改成指数退避：
 
@@ -318,7 +342,8 @@ node handoff.js shots    # 只截图（也可 node shots.js hub ads 只截指定
 
 - 看门狗每分钟做一次「**启动器进程 + 端口 3000**」双重体检：启动器在跑但端口连续 2 次不通 → 判定卡死，杀掉重来；启动器不在但端口还通（孤儿服务）→ 也拉起新启动器，它会复用已在跑的服务、只把隧道接管回来。
 - `start-public.js` 带 **单实例锁**（`.launcher.pid`）：开机自启和手动双击撞车时，后来者直接退出，不会跑出两条隧道。
-- `autostart.vbs` **必须保持纯 ASCII** —— Windows Script Host 按 ANSI 读它，写 UTF-8 中文注释会乱码。
+- `autostart.vbs` **必须保持纯 ASCII + CRLF** —— Windows Script Host 按 ANSI 读它，写 UTF-8 中文注释会乱码。
+- **node 的路径永远从 `lib/node-exe.js` 拿**，别写 `process.execPath`（WorkBuddy 升级会把它变成死路径，见上面那条教训）。看门狗启动时会在日志里打一行 `[看门狗] node 运行时：<路径>`，升级后对着看就知道它手里那个 node 还活不活。
 - 日志统一追加到 **`运行日志.txt`**（前带 `[看门狗]` 前缀的就是它干的）。
 - 健康探测的基线会在启动 20 秒后打印一行 `[隧道] 健康探测已接管 ✓`，之后每分钟复查；出现 `健康异常` 就是真的在抖，`强制重启` 就是触发了自愈。
 
