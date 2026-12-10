@@ -106,7 +106,13 @@ function findBrowser() {
     await sleep(2500);
     // 切到「Listing 成本与头程」
     await ev("document.querySelector('#profitSubTabs button[data-p=\"costs\"]').click()");
-    await sleep(3500);
+    // Listing 列表要逐条查平台费，缓存失效后可能要十几秒 —— 轮询等它同步完，别用固定 sleep
+    for (let i = 0; i < 60; i++) {
+      const s = await ev("document.querySelector('#profitStatus')?.textContent||''");
+      if (s && !/正在同步/.test(s)) break;
+      await sleep(800);
+    }
+    await sleep(600);
 
     const info = await ev(`(()=>{
       const rows=[...document.querySelectorAll('#profitRows tr')];
@@ -120,6 +126,12 @@ function findBrowser() {
     ok(info.off >= 1, '存在「已下架」行', 'off=' + info.off);
     ok(/已下架/.test(info.offText), '该行文字标了「已下架」', info.offText);
     ok(/已下架/.test(info.status), '状态行说明了已下架数量', info.status.slice(0, 90));
+
+    // 系列分组：同型号多链接合并成一个「系列头行」，填一次即可
+    const g = await ev(`(()=>{const rows=[...document.querySelectorAll('#profitRows tr.profit-series-row')];return {n:rows.length,first:rows[0]?rows[0].innerText.replace(/\\s+/g,' ').slice(0,90):''}})()`);
+    console.log('  系列头行 ' + g.n + ' 个');
+    ok(g.n >= 1, '成本表按系列分组（组头可一次填完）', g.first);
+    ok(/系列/.test(g.first), '组头写明「N 系列」与继承说明', g.first);
     ok(errs.length === 0, '页面无脚本异常', errs.slice(0, 2).join(' | '));
 
     fs.mkdirSync(OUT, { recursive: true });

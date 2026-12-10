@@ -810,3 +810,9 @@ a.ppv:hover{background:rgba(255,255,255,.05)}
 .profit-table tr.profit-offline td{background:rgba(148,163,184,.06);opacity:.88}
 .profit-table tr.profit-offline td:first-child{box-shadow:inset 3px 0 0 rgba(251,146,60,.55)}
 .profit-table tr.profit-offline small b{color:#fb923c;font-weight:600}
+
+/* 系列头行：同型号多个链接只填一次，组内 Listing 自动继承 */
+.profit-table tr.profit-series-row td{padding-top:9px;padding-bottom:9px;background:rgba(56,189,248,.08);border-top:1px solid rgba(56,189,248,.28);border-bottom:1px solid rgba(56,189,248,.14)}
+.profit-table tr.profit-series-row .profit-input{border-color:rgba(56,189,248,.45);background:rgba(6,14,22,.7)}
+.profit-series b{font-size:12px;color:var(--cyan);letter-spacing:.02em}
+.profit-series small{display:block;color:var(--mut);font-size:9px;margin-top:2px}

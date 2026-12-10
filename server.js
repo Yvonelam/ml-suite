@@ -1897,6 +1897,21 @@ app.get('/api/ml/profit/orders', async (req,res)=>{
       for(const [id,cost] of part)shipmentCosts[id]=cost;
     }
     const costs=readProfitCosts(), currencies=[...new Set(rawOrders.flatMap(o=>[o.currency_id,...(o.order_items||[]).map(x=>x.currency_id)].filter(Boolean)))],rates=await getBocFxRates(currencies);
+    /* 系列级成本：costs['series:U3'] 是该系列的默认值，Listing 自己填了的字段优先，没填的回落到系列。
+       好处是同款不同色的链接只填一次；坏处是「系列识别错」会把成本套错 ——
+       所以只认标题识别出的型号，认不出（未识别型号）就退回纯 Listing 级，绝不瞎套。 */
+    const itemTitle={};
+    for(const o of rawOrders)for(const x of (o.order_items||[])){const iid=String(x.item?.id||'');if(iid&&itemTitle[iid]===undefined)itemTitle[iid]=x.item?.title||'';}
+    const seriesIds=Object.keys(itemTitle);
+    const seriesLabelById={};
+    {const labels=assignSeries(seriesIds.map(id=>({title:itemTitle[id],sku:''})));seriesIds.forEach((id,i)=>{seriesLabelById[id]=labels[i]||UNKNOWN_SERIES;});}
+    const filled=(v)=>v!==''&&v!==null&&v!==undefined;
+    const costOf=(id)=>{
+      const own=costs[id]||null,ser=seriesLabelById[id],sc=ser&&ser!==UNKNOWN_SERIES?costs['series:'+ser]:null;
+      if(!own&&!sc)return null;
+      const pick=(k)=>filled(own&&own[k])?own[k]:(sc&&filled(sc[k])?sc[k]:'');
+      return {costCny:pick('costCny'),freightCny:pick('freightCny'),otherFee:pick('otherFee'),fromSeries:!own||!filled(own.costCny)||!filled(own.freightCny)};
+    };
     const taxRate=readProfitSettings().taxRate;
     const flattened=[];
     for(const order of rawOrders){
@@ -1918,7 +1933,7 @@ app.get('/api/ml/profit/orders', async (req,res)=>{
     }
     const shipmentGroupRevenue={};for(const line of flattened)if(line.shipmentId)shipmentGroupRevenue[line.shipmentGroup]=(shipmentGroupRevenue[line.shipmentGroup]||0)+line.revenue;
     const lines=flattened.map(line=>{
-      const item=line.item,id=String(item.item?.id||''),saved=costs[id],currency=line.currency,fx=Number(rates[currency]?.localPerCny||0),fxCnyPer100=Number(rates[currency]?.cnyPer100||0),saleFeeRaw=item.sale_fee,saleFeeUnit=Number(saleFeeRaw),feeKnown=saleFeeRaw!==undefined&&saleFeeRaw!==null&&Number.isFinite(saleFeeUnit);
+      const item=line.item,id=String(item.item?.id||''),saved=costOf(id),currency=line.currency,fx=Number(rates[currency]?.localPerCny||0),fxCnyPer100=Number(rates[currency]?.cnyPer100||0),saleFeeRaw=item.sale_fee,saleFeeUnit=Number(saleFeeRaw),feeKnown=saleFeeRaw!==undefined&&saleFeeRaw!==null&&Number.isFinite(saleFeeUnit);
       let shippingShare=null;
       if(line.shipmentTotal!==null&&line.shipmentCurrency===currency){const groupRevenue=shipmentGroupRevenue[line.shipmentGroup]||0;shippingShare=groupRevenue?line.shipmentTotal*line.revenue/groupRevenue:0;}
       else if(line.shipmentTotal===0&&line.shipmentCurrency===currency)shippingShare=0;
@@ -2160,7 +2175,7 @@ app.get('/api/ml/profit/listings', async (req, res) => {
        用户改不了、也不知道它在影响利润，只能看到「怎么凭空多了个 8 元头程」。
        现在把它补回来并标 offline，让成本表看得见、改得动。 */
     const activeIdSet=new Set(items.map(x=>String(x.id)));
-    const offIds=Object.keys(costs).filter(id=>!activeIdSet.has(id));
+    const offIds=Object.keys(costs).filter(id=>!activeIdSet.has(id)&&!id.startsWith('series:'));
     const offItems=[];
     for(let i=0;i<offIds.length;i+=20){
       try{
@@ -2169,6 +2184,14 @@ app.get('/api/ml/profit/listings', async (req, res) => {
       }catch{/* 取不到就只留 id，仍然显示，别让它再次隐身 */}
     }
     const currencies=[...new Set([...items,...offItems].map(x=>x.currency_id).filter(Boolean))], rates=await getBocFxRates(currencies);
+    /* 按系列填一次就够：同款不同色往往有 2~5 条链接，一条条填成本纯属重复劳动。
+       这里给每条 Listing 标上系列，并把「系列级成本」（costs['series:U3']）一起带回去，
+       前端按系列分组显示：组头填一次，组内 Listing 自动继承，个别链接仍可单独覆盖。 */
+    const allForSeries=[...items,...offItems];
+    const seriesLabels=assignSeries(allForSeries.map(x=>({title:x.title||'',sku:''})));
+    const seriesOf={};
+    allForSeries.forEach((x,i)=>{seriesOf[String(x.id)]=seriesLabels[i]||UNKNOWN_SERIES;});
+    const seriesCostOf=(id)=>{const s=seriesOf[String(id)];return s&&s!==UNKNOWN_SERIES&&costs['series:'+s]?costs['series:'+s]:null;};
     const output=[];
     for(let i=0;i<items.length;i+=8){
       const batch=await Promise.all(items.slice(i,i+8).map(async item=>{
@@ -2186,7 +2209,7 @@ app.get('/api/ml/profit/listings', async (req, res) => {
           shipping = Number.isFinite(v) ? v : null;
           if (shipping == null) shippingError = '平台未返回该 Listing 的运费预估';
         } catch (e) { shipping = null; shippingError = '平台已下线「按 Listing 预估尾程运费」接口'; }
-        return {id,title:item.title||`商品 ${id}`,permalink:item.permalink||'',thumbnail:item.thumbnail||'',price,currency,site,fee,feeError,shipping,shippingError,fxRate:Number(rates[currency]?.localPerCny||0),fxCnyPer100:Number(rates[currency]?.cnyPer100||0),fxPublishedAt:rates[currency]?.publishedAt||'',fxRateType:rates[currency]?.rateType||'',fxSource:'中国银行牌价',cost:costs[id]||{costCny:'',freightCny:'',otherFee:''}};
+        return {id,title:item.title||`商品 ${id}`,permalink:item.permalink||'',thumbnail:item.thumbnail||'',price,currency,site,fee,feeError,shipping,shippingError,fxRate:Number(rates[currency]?.localPerCny||0),fxCnyPer100:Number(rates[currency]?.cnyPer100||0),fxPublishedAt:rates[currency]?.publishedAt||'',fxRateType:rates[currency]?.rateType||'',fxSource:'中国银行牌价',cost:costs[id]||{costCny:'',freightCny:'',otherFee:''},series:seriesOf[id]||UNKNOWN_SERIES,seriesCost:seriesCostOf(id)};
       })); output.push(...batch);
     }
     /* 把「已下架但仍有成本记录」的补进列表：排在有货的后面，标 offline，前端打标签 */
@@ -2198,7 +2221,7 @@ app.get('/api/ml/profit/listings', async (req, res) => {
         fee:null,feeError:'',shipping:null,shippingError:'',
         fxRate:Number(rates[currency]?.localPerCny||0),fxCnyPer100:Number(rates[currency]?.cnyPer100||0),
         fxPublishedAt:rates[currency]?.publishedAt||'',fxRateType:rates[currency]?.rateType||'',fxSource:'中国银行牌价',
-        cost:costs[id]});
+        cost:costs[id],series:seriesOf[id]||UNKNOWN_SERIES,seriesCost:seriesCostOf(id)});
     }
     const data={ok:true,items:output,total,loaded:items.length,offline:offIds.length,truncated:total>ids.length,shippingAvailable:output.some(x=>x.shipping!=null),updatedAt:Date.now()}; profitCache.set(key,{at:Date.now(),data}); res.json(data);
   } catch(e){sendMlError(res,e);}
@@ -2222,7 +2245,8 @@ app.put('/api/ml/profit/items', (req,res)=>{
   const num=(v)=>{if(v===''||v===null||v===undefined)return '';const n=Number(v);return Number.isFinite(n)&&n>=0?n:null;};
   const all=readProfitCosts();
   for(const row of rows){
-    const id=String(row?.id||''); if(!/^[A-Za-z0-9_-]{1,40}$/.test(id))return res.status(400).json({error:'发现无效 Listing ID'});
+    const id=String(row?.id||''); if(!/^(series:)?[A-Za-z0-9_-]{1,40}$/.test(id))return res.status(400).json({error:'发现无效 Listing ID / 系列名'});
+    if(id.startsWith('series:')&&id.length<=7)return res.status(400).json({error:'系列名不能为空'});
     const next={costCny:num(row.costCny),freightCny:num(row.freightCny),otherFee:num(row.otherFee)};
     if(Object.values(next).includes(null))return res.status(400).json({error:'费用必须是大于等于 0 的数字'});
     all[id]={...(all[id]||{}),...next};
@@ -2232,7 +2256,7 @@ app.put('/api/ml/profit/items', (req,res)=>{
   res.json({ok:true,saved:rows.length});
 });
 app.put('/api/ml/profit/items/:id', (req,res)=>{
-  const id=String(req.params.id||''); if(!/^[A-Za-z0-9_-]{1,40}$/.test(id))return res.status(400).json({error:'无效 Listing ID'});
+  const id=String(req.params.id||''); if(!/^(series:)?[A-Za-z0-9_-]{1,40}$/.test(id))return res.status(400).json({error:'无效 Listing ID / 系列名'});
   const num=(v)=>{if(v===''||v===null||v===undefined)return '';const n=Number(v);return Number.isFinite(n)&&n>=0?n:null;};
   const next={costCny:num(req.body?.costCny),freightCny:num(req.body?.freightCny),otherFee:num(req.body?.otherFee)};
   if(Object.values(next).includes(null))return res.status(400).json({error:'费用必须是大于等于 0 的数字'});

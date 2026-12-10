@@ -195,13 +195,40 @@ function profitCalc(x) {
 function renderProfitListings() {
   const q=($('#profitSearch')?.value||'').trim().toLowerCase(), rows=$('#profitRows'); if(!rows)return;
   // 在售排前面、已下架排后面：已下架的 Listing 已经没有货，但历史订单还在用它的成本算利润
-  const list=profitItems.filter(x=>!q||x.title.toLowerCase().includes(q)||x.id.toLowerCase().includes(q))
-    .slice().sort((a,b)=>(a.offline?1:0)-(b.offline?1:0));
-  rows.innerHTML=list.length?list.map(x=>'<tr'+(x.offline?' class="profit-offline"':'')+'><td><div class="profit-product">'+(x.thumbnail?'<img src="'+escHtml(imgUrl(x.thumbnail))+'" alt="">':'<span class="profit-thumb">ML</span>')+'<div><a target="_blank" rel="noopener" href="'+escHtml(x.permalink)+'">'+escHtml(x.title)+'</a><small>'+escHtml(x.id)+' · '+escHtml(x.site)+(x.offline?' · <b>已下架，历史订单仍按此成本算利润</b>':'')+'</small></div></div></td><td><input class="profit-input" type="number" min="0" step="0.01" data-field="costCny" data-id="'+escHtml(x.id)+'" value="'+escHtml(x.cost?.costCny??'')+'" placeholder="0.00"></td><td><input class="profit-input" type="number" min="0" step="0.01" data-field="freightCny" data-id="'+escHtml(x.id)+'" value="'+escHtml(x.cost?.freightCny??'')+'" placeholder="0.00"></td></tr>').join(''):'<tr><td colspan="3" class="empty">'+(profitItems.length?'没有匹配的商品':'当前账户没有读取到在售 Listing')+'</td></tr>';
+  const list=profitItems.filter(x=>!q||x.title.toLowerCase().includes(q)||x.id.toLowerCase().includes(q));
+  const val=v=>(v===''||v===null||v===undefined)?'':escHtml(v);
+  const cell2=(id,field,v,ph)=>'<td><input class="profit-input" type="number" min="0" step="0.01" data-field="'+field+'" data-id="'+escHtml(id)+'" value="'+val(v)+'" placeholder="'+escHtml(ph||'0.00')+'"></td>';
+  const itemRow=x=>{
+    const own=x.cost||{}, sc=x.seriesCost||null;
+    // 自己没填就显示系列值（淡色 placeholder），一眼能看出「正在继承」
+    const ph=f=>{const v=sc?sc[f]:'';return (v===''||v===null||v===undefined)?'0.00':String(v)+'（系列）';};
+    return '<tr data-series="'+escHtml(x.series||'')+'"'+(x.offline?' class="profit-offline"':'')+'><td><div class="profit-product">'
+      +(x.thumbnail?'<img src="'+escHtml(imgUrl(x.thumbnail))+'" alt="">':'<span class="profit-thumb">ML</span>')
+      +'<div><a target="_blank" rel="noopener" href="'+escHtml(x.permalink)+'">'+escHtml(x.title)+'</a><small>'+escHtml(x.id)+' · '+escHtml(x.site)
+      +(x.offline?' · <b>已下架，历史订单仍按此成本算利润</b>':'')+'</small></div></div></td>'
+      +cell2(x.id,'costCny',own.costCny,ph('costCny'))+cell2(x.id,'freightCny',own.freightCny,ph('freightCny'))+'</tr>';
+  };
+  // 按系列分组：同一型号（U3 / BW06 …）的多个颜色链接填一次就够，组内 Listing 自动继承
+  const groups=new Map();
+  for(const x of list){const k=x.series||'未识别型号';(groups.get(k)||groups.set(k,[]).get(k)).push(x);}
+  const html=[];
+  for(const [ser,arr] of groups){
+    const sc=(arr.find(x=>x.seriesCost)||{}).seriesCost||null;
+    if(ser!=='未识别型号'&&arr.length>=2){
+      const gid='series:'+ser;
+      html.push('<tr class="profit-series-row"><td><div class="profit-series"><b>'+escHtml(ser)+' 系列</b>'
+        +'<small>'+arr.length+' 个链接 · 系列头程与成本填这里，下面的链接自动继承（个别可单独覆盖）</small></div></td>'
+        +cell2(gid,'costCny',sc&&sc.costCny,'0.00')+cell2(gid,'freightCny',sc&&sc.freightCny,'0.00')+'</tr>');
+    }
+    for(const x of arr)html.push(itemRow(x));
+  }
+  rows.innerHTML=html.length?html.join(''):'<tr><td colspan="3" class="empty">'+(profitItems.length?'没有匹配的商品':'当前账户没有读取到在售 Listing')+'</td></tr>';
   const costCnt=$('#profitCostCnt');if(costCnt){costCnt.textContent=String(profitItems.length);costCnt.hidden=!profitItems.length;}
   const offCnt=profitItems.filter(x=>x.offline).length;
+  const groupCnt=[...groups.keys()].filter(k=>k!=='未识别型号'&&groups.get(k).length>=2).length;
   $('#profitStatus').textContent=profitItems.length
-    ? ('已加载 '+(profitItems.length-offCnt)+' 个在售 Listing'+(offCnt?('，另有 '+offCnt+' 个「已下架但仍有历史订单」的 Listing（灰底那几行，其成本照样参与利润计算）'):'')+'。请填写人民币产品成本与头程，并保存到当前账户。'
+    ? ('已加载 '+(profitItems.length-offCnt)+' 个在售 Listing'+(offCnt?('，另有 '+offCnt+' 个「已下架但仍有历史订单」的 Listing（灰底那几行，其成本照样参与利润计算）'):'')
+       +'。同型号已归成 '+groupCnt+' 个系列，系列头行填一次即可，组内链接自动继承。'
        + (profitShippingAvailable?'':'（美客多已下线「按 Listing 预估尾程运费」，这一页的预估暂时算不出含运费的完整利润；真实运费与利润看「按订单计算利润」）'))
     : '暂时没有可显示的 Listing。';
 }
@@ -869,16 +896,33 @@ function bindProfitEvents(){
     const button=e.currentTarget;if(button.disabled||!profitItems.length)return;
     button.disabled=true;button.textContent='正在保存…';
     try{
-      $('#profitRows')?.querySelectorAll('.profit-input').forEach(input=>{const x=profitItems.find(v=>v.id===input.dataset.id);if(!x)return;x.cost=x.cost||{};x.cost[input.dataset.field]=input.value===''?'':Number(input.value);});
-      const payload={items:profitItems.map(x=>({id:x.id,costCny:x.cost?.costCny??'',freightCny:x.cost?.freightCny??'',otherFee:x.cost?.otherFee??''}))};
+      // 只收集屏幕上实际渲染过的输入框（被搜索过滤掉的行不碰），系列行用 series:型号 作为 id
+      const draft=new Map();
+      const baseOf=id=>{
+        if(id.startsWith('series:')){const ser=id.slice(7);const x=profitItems.find(v=>v.series===ser&&v.seriesCost);return x?{...x.seriesCost}:{costCny:'',freightCny:'',otherFee:''};}
+        const x=profitItems.find(v=>v.id===id);return x&&x.cost?{...x.cost}:{costCny:'',freightCny:'',otherFee:''};
+      };
+      $('#profitRows')?.querySelectorAll('.profit-input').forEach(input=>{
+        const id=input.dataset.id,field=input.dataset.field;if(!id||!field)return;
+        if(!draft.has(id))draft.set(id,baseOf(id));
+        draft.get(id)[field]=input.value===''?'':Number(input.value);
+      });
+      const payload={items:[...draft.entries()].map(([id,c])=>({id,costCny:c.costCny??'',freightCny:c.freightCny??'',otherFee:c.otherFee??''}))};
       const r=await fetch('/api/ml/profit/items',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();if(!r.ok)throw Error(d.error||'保存失败');
+      // 回写本地状态：系列值同步到组内每条 Listing 的 seriesCost，下次渲染就能看到「继承」
+      for(const it of payload.items){
+        if(it.id.startsWith('series:')){const ser=it.id.slice(7);profitItems.forEach(x=>{if(x.series===ser)x.seriesCost={costCny:it.costCny,freightCny:it.freightCny,otherFee:it.otherFee};});}
+        else{const x=profitItems.find(v=>v.id===it.id);if(x)x.cost={costCny:it.costCny,freightCny:it.freightCny,otherFee:it.otherFee};}
+      }
+      renderProfitListings();
       // 保存之后必须把「按订单计算利润」重算一遍：只写状态行的话，屏幕上还是上一次的表，
       // 用户会以为「我明明保存了，利润根本没按新成本算」（2026-12-10 的反馈就是这么来的）。
       const hasOrderTable=!!(lastProfitOrderData&&lastProfitOrderData.orders&&lastProfitOrderData.orders.length);
-      $('#profitStatus').textContent='已保存 '+d.saved+' 个 Listing 的产品成本与头程到当前账户。'+(hasOrderTable?' 正在按新成本重算订单利润…':'');
+      const serCnt=payload.items.filter(x=>x.id.startsWith('series:')).length;
+      $('#profitStatus').textContent='已保存 '+d.saved+' 条成本记录'+(serCnt?('（含 '+serCnt+' 个系列，组内链接已继承）'):'')+'。'+(hasOrderTable?' 正在按新成本重算订单利润…':'');
       if(typeof toast==='function')toast('费用数据已保存');
       if(hasOrderTable)loadProfitOrders(true);
-    }catch(err){$('#profitStatus').textContent='保存失败：'+err.message;}
+    }catch(err){$('#profitStatus').textContent='保存失败：'+err.message;console.error('[利润] 保存成本失败',err);}
     finally{button.disabled=false;button.textContent='保存成本与头程';}
   });
   /* 「重算预估」只做 Listing 维度的试算（成本/头程/汇率/平台费凑齐的才出数），
