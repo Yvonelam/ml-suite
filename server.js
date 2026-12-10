@@ -39,9 +39,12 @@ const app = express();
 app.disable('x-powered-by');
 const PORT = process.env.PORT || 3000;
 
-// 利润页「税费」估算税率：平台没代扣税时（巴西站 order.taxes 恒为 null），
-// 按订单收入 × 这个比例估一笔税费计入利润，避免把利润算高了。想调整改这一个数即可。
-const DEFAULT_TAX_RATE = 0.08;
+// 利润页「税费」估算税率：平台没代扣税时（巴西站 order.taxes 恒为 null、payments.taxes_amount 恒为 0），
+// 按订单收入 × 这个比例估一笔税费计入利润。
+// ⚠ 2026-12-10 修正：原默认 8%，但用 11 月「工具 46,929 vs 实际 26,000」反推，
+//   真实税负约是售价的 **15%**（差 6.86 个点正好抹平 2.07 万）。8% 会让利润系统性高估。
+//   这个数仍只是估算，各店实际税负不同，利润页可以按百分比自己改，改完自动重算。
+const DEFAULT_TAX_RATE = 0.15;
 
 // 所有 API 响应禁止浏览器缓存：否则忽略/回复后刷新页面可能拿到旧数据
 app.use((req, res, next) => {
@@ -1804,29 +1807,37 @@ app.get('/api/ml/profit/orders', async (req,res)=>{
     const rawOrders=pulled.orders,apiTotal=pulled.apiTotal;
     // 取消 / 退款单**不再从列表里剔除** —— 后台看到的「已卖出 841 件」是含取消单的口径，
     // 剔掉就对不上账了。这里保留全量并打标记，只有利润合计排除它们。
-    /* 退款识别：只看 order.status 会漏。
-       实测 2026-11 月 175 单付过款又退了钱，其中 **16 单 order.status 仍是 paid** ——
-       平台把钱退给买家后并不总是回滚订单状态，只改 payments[].transaction_amount_refunded / status。
-       老逻辑只认 status=cancelled，这 16 单就被当成正常单算进了收入（3,456 BRL 凭空多出来的利润）。
-       现在三路判定：订单状态、状态描述、付款自身的退款金额。 */
+    /* 退款识别：只看 order.status 会漏，但只看「有付款被取消」又会误杀。
+       实测 2026-11 月：17 单状态非取消却挂着 cancelled 付款 —— 逐个看原始数据，
+       **绝大多数是同一订单的多次付款尝试**（先失败/被撤销，后面又付成功），
+       真退款的只有 charged_back / refunded 与 transaction_amount_refunded>0 两种。
+       所以口径必须是：
+         · 成功付款 = status 属于 approved/authorized/in_process/pending 的那些
+         · 已退金额 = transaction_amount_refunded + 状态为 refunded/charged_back 的整笔金额
+         · 退光了才算死单；退一部分（partially_refunded）按比例扣收入，不整单剔除 */
+    const PAY_OK=/^(approved|authorized|in_process|pending)$/i;
+    const paidOf=(o)=>{
+      let sum=0;
+      for(const p of (Array.isArray(o.payments)?o.payments:[]))if(PAY_OK.test(String(p.status||'')))sum+=Number(p.total_paid_amount??p.transaction_amount)||0;
+      return sum;
+    };
     const refundedOf=(o)=>{
       let sum=0;
       for(const p of (Array.isArray(o.payments)?o.payments:[])){
         const ta=Number(p.transaction_amount_refunded)||0;
         if(ta>0){sum+=ta;continue;}
-        if(/^(refunded|cancelled|charged_back)$/i.test(String(p.status||'')))sum+=Number(p.total_paid_amount??p.transaction_amount)||0;
+        // cancelled 不算退款（那是失败/放弃的付款尝试）；只有真把钱退回去的才算
+        if(/^(refunded|charged_back)$/i.test(String(p.status||'')))sum+=Number(p.total_paid_amount??p.transaction_amount)||0;
       }
       return sum;
     };
-    const paidOf=(o)=>(Array.isArray(o.payments)?o.payments:[]).reduce((s,p)=>s+(Number(p.total_paid_amount??p.transaction_amount)||0),0);
     const isDeadOrder=(o)=>{
       const s=String(o.status||'').toLowerCase(),d=String(o.status_detail||'').toLowerCase();
       if(s==='cancelled'||s==='invalid'||s==='refunded'||/cancel|refund/.test(d))return true;
       const refunded=refundedOf(o),paid=paidOf(o);
-      // 钱全退了 = 这单没有收入，利润恒为 null（部分退款不算死单，下面按比例扣收入）
-      return refunded>0&&paid>0&&refunded>=paid-0.01;
+      return refunded>0&&refunded>=paid-0.01;
     };
-    // 部分退款（实测极少，11 月 2 行）：收入按「退款金额 / 实付金额」比例扣减，而不是整单剔除
+    // 部分退款（实测极少）：收入按「退款金额 / 实付金额」比例扣减，而不是整单剔除
     const refundRatioOf=(o)=>{
       if(isDeadOrder(o))return 0;
       const paid=paidOf(o),refunded=refundedOf(o);
