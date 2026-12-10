@@ -81,7 +81,13 @@ const ok = (c, label, extra) => { if (c) { pass++; console.log('  ✓ ' + label)
 
     // 1) 切到「按订单计算利润」，选今天，查询
     await ev("document.querySelector('#profitSubTabs button[data-p=\"orders\"]').click()");
-    await ev("(()=>{const b=[...document.querySelectorAll('#profitOrderRange button')].find(x=>x.dataset.range==='today');if(b)b.click();return !!b})()");
+    // 直接把区间设成最近 7 天：单天有可能一单都没有，7 天必定有数据，断言才有意义
+    await ev(`(()=>{
+      const d=new Date(),p=(n)=>{const x=new Date(d.getTime()-n*86400000);return new Date(x.getTime()-x.getTimezoneOffset()*60000).toISOString().slice(0,10)};
+      const f=document.querySelector('#profitOrderFrom'),t=document.querySelector('#profitOrderTo');
+      f.value=p(6);t.value=p(0);f.dispatchEvent(new Event('change'));t.dispatchEvent(new Event('change'));
+      return f.value+'~'+t.value;
+    })()`);
     await sleep(300);
     await ev("document.querySelector('#profitOrderApply').click()");
 
