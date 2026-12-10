@@ -1804,9 +1804,34 @@ app.get('/api/ml/profit/orders', async (req,res)=>{
     const rawOrders=pulled.orders,apiTotal=pulled.apiTotal;
     // 取消 / 退款单**不再从列表里剔除** —— 后台看到的「已卖出 841 件」是含取消单的口径，
     // 剔掉就对不上账了。这里保留全量并打标记，只有利润合计排除它们。
+    /* 退款识别：只看 order.status 会漏。
+       实测 2026-11 月 175 单付过款又退了钱，其中 **16 单 order.status 仍是 paid** ——
+       平台把钱退给买家后并不总是回滚订单状态，只改 payments[].transaction_amount_refunded / status。
+       老逻辑只认 status=cancelled，这 16 单就被当成正常单算进了收入（3,456 BRL 凭空多出来的利润）。
+       现在三路判定：订单状态、状态描述、付款自身的退款金额。 */
+    const refundedOf=(o)=>{
+      let sum=0;
+      for(const p of (Array.isArray(o.payments)?o.payments:[])){
+        const ta=Number(p.transaction_amount_refunded)||0;
+        if(ta>0){sum+=ta;continue;}
+        if(/^(refunded|cancelled|charged_back)$/i.test(String(p.status||'')))sum+=Number(p.total_paid_amount??p.transaction_amount)||0;
+      }
+      return sum;
+    };
+    const paidOf=(o)=>(Array.isArray(o.payments)?o.payments:[]).reduce((s,p)=>s+(Number(p.total_paid_amount??p.transaction_amount)||0),0);
     const isDeadOrder=(o)=>{
       const s=String(o.status||'').toLowerCase(),d=String(o.status_detail||'').toLowerCase();
-      return s==='cancelled'||s==='invalid'||/cancel|refund/.test(d);
+      if(s==='cancelled'||s==='invalid'||s==='refunded'||/cancel|refund/.test(d))return true;
+      const refunded=refundedOf(o),paid=paidOf(o);
+      // 钱全退了 = 这单没有收入，利润恒为 null（部分退款不算死单，下面按比例扣收入）
+      return refunded>0&&paid>0&&refunded>=paid-0.01;
+    };
+    // 部分退款（实测极少，11 月 2 行）：收入按「退款金额 / 实付金额」比例扣减，而不是整单剔除
+    const refundRatioOf=(o)=>{
+      if(isDeadOrder(o))return 0;
+      const paid=paidOf(o),refunded=refundedOf(o);
+      if(!(paid>0)||!(refunded>0))return 0;
+      return Math.min(1,refunded/paid);
     };
     const validOrders=rawOrders.filter(o=>!isDeadOrder(o));
     const cancelledOrders=rawOrders.filter(isDeadOrder);
@@ -1865,8 +1890,10 @@ app.get('/api/ml/profit/orders', async (req,res)=>{
     const flattened=[];
     for(const order of rawOrders){
       const dead=isDeadOrder(order);
+      // 部分退款：按退款比例扣减收入，否则「退了 30% 的单」会按全额算利润
+      const keep=1-refundRatioOf(order);
       const items=order.order_items||[];
-      const revenues=items.map(it=>(Number(it.unit_price)||0)*(Number(it.quantity)||1)),sumRevenue=revenues.reduce((a,b)=>a+b,0),shipmentId=String(order.shipping?.id||'');
+      const revenues=items.map(it=>(Number(it.unit_price)||0)*(Number(it.quantity)||1)*keep),sumRevenue=revenues.reduce((a,b)=>a+b,0),shipmentId=String(order.shipping?.id||'');
       // 税额语义修正：美客多的 order.taxes 字段**一直存在**，但平台不代扣税时 amount 是 null
       // （实测巴西站 410/410 全是 null）。老代码把 null 当「未知」→ 每一行利润都算不出来，
       // 整个利润页等于废掉。正确语义：拿到数字就用它；null / 缺失 = 平台没代扣，
@@ -2030,6 +2057,8 @@ app.get('/api/ml/profit/orders', async (req,res)=>{
       apiTotal,pulled:rawOrders.length,cancelled:cancelledOrders.length,strategy:pulled.strategy,
       orders:lines,products,series,ads:adStatus,fx:fxUsed,
       totals:{allOrders:rawOrders.length,orders:validOrders.length,cancelledOrders:cancelledOrders.length,
+        refundedOrders:rawOrders.filter(o=>refundedOf(o)>0).length,
+        refundedButPaidOrders:rawOrders.filter(o=>refundedOf(o)>0&&!isDeadOrder(o)).length,
         ordersWithMultiItem:rawOrders.filter(o=>(o.order_items||[]).length>1).length,
         lines:lines.length,validLines:active.length,matched:complete.length,unmatched:active.length-complete.length,
         units:qtyOf(lines),validUnits:qtyOf(active),cancelledUnits:qtyOf(deadLines),profitUnits:qtyOf(complete),
