@@ -214,19 +214,26 @@ function renderProfitListings() {
   const html=[];
   for(const [ser,arr] of groups){
     const sc=(arr.find(x=>x.seriesCost)||{}).seriesCost||null;
-    if(ser!=='未识别型号'&&arr.length>=2){
+    /* 每个系列**都**要有组头，即使只有 1 条链接。
+       踩过的坑（2026-12-10）：原来只在「≥2 条」时才画组头，结果单条链接的 EH01 / N16
+       直接排在 BW06 组下面，看着就像「BW06 组里混进了别的型号」——
+       数据明明没错，是分组边界看不见。 */
+    if(ser!=='未识别型号'){
       const gid='series:'+ser;
       html.push('<tr class="profit-series-row"><td><div class="profit-series"><b>'+escHtml(ser)+' 系列</b>'
         +'<small>'+arr.length+' 个链接 · 系列头程与成本填这里，下面的链接自动继承'
-        +'<button type="button" class="profit-series-apply" data-applyseries="'+escHtml(ser)+'">套用到本组</button></small></div></td>'
+        +(arr.length>=2?'<button type="button" class="profit-series-apply" data-applyseries="'+escHtml(ser)+'">套用到本组</button>':'')+'</small></div></td>'
         +cell2(gid,'costCny',sc&&sc.costCny,'0.00')+cell2(gid,'freightCny',sc&&sc.freightCny,'0.00')+'</tr>');
+    }else{
+      html.push('<tr class="profit-series-row profit-series-unknown"><td><div class="profit-series"><b>未识别型号</b>'
+        +'<small>'+arr.length+' 个链接 · 标题里认不出型号，只能逐条填写</small></div></td><td></td><td></td></tr>');
     }
     for(const x of arr)html.push(itemRow(x));
   }
   rows.innerHTML=html.length?html.join(''):'<tr><td colspan="3" class="empty">'+(profitItems.length?'没有匹配的商品':'当前账户没有读取到在售 Listing')+'</td></tr>';
   const costCnt=$('#profitCostCnt');if(costCnt){costCnt.textContent=String(profitItems.length);costCnt.hidden=!profitItems.length;}
   const offCnt=profitItems.filter(x=>x.offline).length;
-  const groupCnt=[...groups.keys()].filter(k=>k!=='未识别型号'&&groups.get(k).length>=2).length;
+  const groupCnt=[...groups.keys()].filter(k=>k!=='未识别型号').length;
   $('#profitStatus').textContent=profitItems.length
     ? ('已加载 '+(profitItems.length-offCnt)+' 个在售 Listing'+(offCnt?('，另有 '+offCnt+' 个「已下架但仍有历史订单」的 Listing（灰底那几行，其成本照样参与利润计算）'):'')
        +'。同型号已归成 '+groupCnt+' 个系列，系列头行填一次即可，组内链接自动继承。'

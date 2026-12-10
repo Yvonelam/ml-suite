@@ -144,11 +144,30 @@ function findBrowser() {
     console.log('  「套用到本组」：' + (applyInfo.found ? (applyInfo.ser + ' 系列 ' + applyInfo.rows + ' 行，剩余非空输入 ' + applyInfo.left) : '按钮不存在'));
     ok(applyInfo.found, '组头有「套用到本组」按钮');
     ok(applyInfo.found && applyInfo.left === 0, '点击后组内链接全部改为继承（输入框清空）', '剩余 ' + applyInfo.left);
+
+    // 分组边界：每条 Listing 都必须落在「与它自己的 series 一致」的组头下面
+    const boundary = await ev(`(()=>{
+      const rows=[...document.querySelectorAll('#profitRows tr')];let cur='',bad=[];
+      for(const tr of rows){
+        if(tr.classList.contains('profit-series-row')){cur=((tr.querySelector('.profit-series b')||{}).textContent||'').replace(' 系列','').trim();}
+        else if(tr.dataset.series!==undefined){
+          const got=tr.dataset.series||'未识别型号';
+          if(cur!==got)bad.push(got+'≠'+cur);
+        }
+      }
+      return {n:rows.length,bad:bad.slice(0,5)};
+    })()`);
+    console.log('  组头边界检查：' + boundary.n + ' 行，错位 ' + boundary.bad.length + ' 条');
+    ok(boundary.bad.length === 0, '每个 Listing 都落在自己的系列组头下（不会看着像混进别的组）', boundary.bad.join(' / '));
     ok(errs.length === 0, '页面无脚本异常', errs.slice(0, 2).join(' | '));
 
     fs.mkdirSync(OUT, { recursive: true });
-    // 启动动画（科启动画面）会盖住页面，截图前等它淡出，否则截到的是欢迎页
-    await sleep(2500);
+    // 截图前重渲染一次：「套用到本组」刚才只是清空了输入框（没保存），重渲染能把原值显示回来
+    await ev("typeof renderProfitListings==='function'&&renderProfitListings()");
+    await sleep(400);
+    // 启动动画（#splash）会盖住页面，截图前先点「跳过」并隐藏，否则截到的是欢迎页
+    await ev("(()=>{const s=document.querySelector('#skip');if(s)s.click();const sp=document.querySelector('#splash');if(sp)sp.style.display='none';return true})()");
+    await sleep(600);
     // 已下架那行排在最后，滚到底才看得见
     await ev("(()=>{const r=document.querySelector('#profitRows tr.profit-offline');if(r)r.scrollIntoView({block:'center'});return !!r})()");
     await sleep(400);

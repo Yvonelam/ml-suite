@@ -818,3 +818,6 @@ a.ppv:hover{background:rgba(255,255,255,.05)}
 .profit-series small{display:block;color:var(--mut);font-size:9px;margin-top:2px}
 .profit-series-apply{margin-left:8px;padding:1px 7px;font-size:9px;line-height:16px;border-radius:5px;border:1px solid rgba(56,189,248,.45);background:rgba(56,189,248,.12);color:var(--cyan);cursor:pointer}
 .profit-series-apply:hover{background:rgba(56,189,248,.24)}
+/* 认不出型号的那一组：用中性灰，别和识别出来的系列抢视觉 */
+.profit-table tr.profit-series-unknown td{background:rgba(148,163,184,.07);border-top:1px solid rgba(148,163,184,.22)}
+.profit-table tr.profit-series-unknown .profit-series b{color:var(--mut)}
