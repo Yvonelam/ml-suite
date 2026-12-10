@@ -132,6 +132,18 @@ function findBrowser() {
     console.log('  系列头行 ' + g.n + ' 个');
     ok(g.n >= 1, '成本表按系列分组（组头可一次填完）', g.first);
     ok(/系列/.test(g.first), '组头写明「N 系列」与继承说明', g.first);
+
+    // 「套用到本组」只清空输入框（不保存），验证它确实把组内链接改成继承状态
+    const applyInfo = await ev(`(()=>{
+      const btn=document.querySelector('#profitRows .profit-series-apply');if(!btn)return {found:false};
+      const ser=btn.dataset.applyseries;btn.click();
+      const rows=[...document.querySelectorAll('#profitRows tr[data-series]')].filter(t=>t.dataset.series===ser);
+      const left=rows.reduce((n,t)=>n+[...t.querySelectorAll('.profit-input')].filter(i=>i.value!=='').length,0);
+      return {found:true,ser,rows:rows.length,left};
+    })()`);
+    console.log('  「套用到本组」：' + (applyInfo.found ? (applyInfo.ser + ' 系列 ' + applyInfo.rows + ' 行，剩余非空输入 ' + applyInfo.left) : '按钮不存在'));
+    ok(applyInfo.found, '组头有「套用到本组」按钮');
+    ok(applyInfo.found && applyInfo.left === 0, '点击后组内链接全部改为继承（输入框清空）', '剩余 ' + applyInfo.left);
     ok(errs.length === 0, '页面无脚本异常', errs.slice(0, 2).join(' | '));
 
     fs.mkdirSync(OUT, { recursive: true });

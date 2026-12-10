@@ -217,7 +217,8 @@ function renderProfitListings() {
     if(ser!=='未识别型号'&&arr.length>=2){
       const gid='series:'+ser;
       html.push('<tr class="profit-series-row"><td><div class="profit-series"><b>'+escHtml(ser)+' 系列</b>'
-        +'<small>'+arr.length+' 个链接 · 系列头程与成本填这里，下面的链接自动继承（个别可单独覆盖）</small></div></td>'
+        +'<small>'+arr.length+' 个链接 · 系列头程与成本填这里，下面的链接自动继承'
+        +'<button type="button" class="profit-series-apply" data-applyseries="'+escHtml(ser)+'">套用到本组</button></small></div></td>'
         +cell2(gid,'costCny',sc&&sc.costCny,'0.00')+cell2(gid,'freightCny',sc&&sc.freightCny,'0.00')+'</tr>');
     }
     for(const x of arr)html.push(itemRow(x));
@@ -892,6 +893,15 @@ function bindProfitEvents(){
   $('#profitOrderFrom')?.addEventListener('change',()=>$('#profitOrderRange')?.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.range==='custom')));
   $('#profitOrderTo')?.addEventListener('change',()=>$('#profitOrderRange')?.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.range==='custom')));
   $('#profitOrderApply')?.addEventListener('click',()=>loadProfitOrders(true));
+  // 「套用到本组」：清空该系列下每条链接的单独填写，改为继承系列值（不清空的话旧值会盖住系列值）
+  $('#profitRows')?.addEventListener('click',e=>{
+    const btn=e.target.closest&&e.target.closest('.profit-series-apply');if(!btn)return;
+    const ser=btn.dataset.applyseries||'';
+    const rows=[...document.querySelectorAll('#profitRows tr[data-series]')].filter(tr=>tr.dataset.series===ser);
+    let n=0;
+    for(const tr of rows)tr.querySelectorAll('.profit-input').forEach(i=>{if(i.value!==''){i.value='';n++;}});
+    if(typeof toast==='function')toast(n?('已让 '+rows.length+' 个链接改为继承系列值，记得点「保存成本与头程」'):'这些链接本来就是继承状态');
+  });
   $('#profitSave')?.addEventListener('click',async e=>{
     const button=e.currentTarget;if(button.disabled||!profitItems.length)return;
     button.disabled=true;button.textContent='正在保存…';
