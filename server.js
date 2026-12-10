@@ -1914,7 +1914,7 @@ app.get('/api/ml/profit/orders', async (req,res)=>{
       const taxAmount=taxAssumed?sumRevenue*taxRate:taxNum,currency=order.currency_id||(items[0]?.currency_id)||'';
       const shipment=shipmentCosts[shipmentId],shipmentTotal=shipment?Number(shipment.amount):null;
       const shipmentGroup=shipmentId+'|'+currency;
-      for(let i=0;i<items.length;i++)flattened.push({order,item:items[i],currency,cancelled:dead,qty:Number(items[i].quantity)||1,revenue:revenues[i],taxShare:sumRevenue?taxAmount*revenues[i]/sumRevenue:0,taxAssumed,shipmentId,shipmentGroup,orderRevenue:sumRevenue,shipmentTotal,shipmentCurrency:shipment?.currency||''});
+      for(let i=0;i<items.length;i++)flattened.push({order,item:items[i],currency,cancelled:dead,qty:Number(items[i].quantity)||1,keep,revenue:revenues[i],taxShare:sumRevenue?taxAmount*revenues[i]/sumRevenue:0,taxAssumed,shipmentId,shipmentGroup,orderRevenue:sumRevenue,shipmentTotal,shipmentCurrency:shipment?.currency||''});
     }
     const shipmentGroupRevenue={};for(const line of flattened)if(line.shipmentId)shipmentGroupRevenue[line.shipmentGroup]=(shipmentGroupRevenue[line.shipmentGroup]||0)+line.revenue;
     const lines=flattened.map(line=>{
@@ -1926,7 +1926,9 @@ app.get('/api/ml/profit/orders', async (req,res)=>{
       // 三个字段都是**人民币**，先统一乘 fx 换成当地币再乘件数。
       // （以前 otherFee 少乘了一次 fx，只要填了「其他费用」利润就会偏，只是目前大家都没填才没显形）
       const costLocal=costReady&&fx?(Number(saved.costCny)+Number(saved.freightCny)+(Number(saved.otherFee)||0))*fx*line.qty:null;
-      const feeTotal=feeKnown?saleFeeUnit*line.qty:null,allKnown=feeKnown&&shippingShare!==null&&line.taxShare!==null&&costLocal!==null;
+      // 部分退款时平台会把佣金按比例退回，所以佣金也要跟着收入一起打折（否则会算出负利润）
+      const kept=line.keep===undefined?1:line.keep;
+      const feeTotal=feeKnown?saleFeeUnit*line.qty*kept:null,allKnown=feeKnown&&shippingShare!==null&&line.taxShare!==null&&costLocal!==null;
       // 取消 / 退款单照常算收入与费用（好让你看清「丢了多少钱」），但利润恒为 null，
       // 绝不进合计 —— 退款后平台会把佣金退回，硬算出来的「利润」是假数。
       const profit=(allKnown&&!line.cancelled)?line.revenue-feeTotal-shippingShare-line.taxShare-costLocal:null;

@@ -170,7 +170,7 @@
           <div class="seg wrap" id="profitOrderRange"><button data-range="today" class="on">当天</button><button data-range="7">近 7 天</button><button data-range="30">近 30 天</button><button data-range="90">近 90 天</button><button data-range="year">近一年</button><button data-range="ytd">今年</button><button data-range="custom">自定义</button></div>
           <div class="profit-order-dates"><input type="date" id="profitOrderFrom"><span>至</span><input type="date" id="profitOrderTo"><button class="btn y" id="profitOrderApply" type="button">查询并计算</button></div>
         </div></div>
-        <div class="profit-rate-bar"><b>税费估算税率</b><input type="number" id="profitTaxRate" min="0" max="99" step="0.1" value="8" aria-label="税费估算税率（百分比）"><span class="unit">%</span><button class="btn y" id="profitTaxRateSave" type="button">保存并重算</button><span class="profit-rate-state" id="profitTaxRateState" aria-live="polite"></span><span class="profit-rate-note">平台未代扣税时（巴西站 <code>order.taxes</code> 为空），按<b>订单收入 × 该税率</b>估算税费并计入利润</span></div>
+        <div class="profit-rate-bar"><b>税费估算税率</b><input type="number" id="profitTaxRate" min="0" max="99" step="0.1" value="15" aria-label="税费估算税率（百分比）"><span class="unit">%</span><button class="btn y" id="profitTaxRateSave" type="button">保存并重算</button><span class="profit-rate-state" id="profitTaxRateState" aria-live="polite"></span><span class="profit-rate-note">平台不返回真实税额（巴西站 <code>order.taxes</code> 恒为空），只能按<b>订单收入 × 该税率</b>估算。默认 15% 是按实际到手反推的经验值，<b>调低会让利润虚高</b>；填成你店铺的真实税负后，数字才对得上账。</span></div>
         <div class="profit-order-status" id="profitOrderStatus" aria-live="polite">选择日期范围后查询订单。</div>
         <div class="profit-report-bar">
           <button class="btn y" id="profitExportPdf" type="button">📄 下载 PDF</button>

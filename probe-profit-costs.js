@@ -84,7 +84,7 @@ const day = (d) => { const x = new Date(d.getTime() - d.getTimezoneOffset() * 60
     // 校验换算：cost 应等于 (成本+头程)*fx*qty + 其他*qty
     const s = costs[o.itemId];
     if (s && o.cost != null && o.fxRate) {
-      const expect = (Number(s.costCny) + Number(s.freightCny)) * o.fxRate * o.qty + (Number(s.otherFee) || 0) * o.qty;
+      const expect = (Number(s.costCny) + Number(s.freightCny) + (Number(s.otherFee) || 0)) * o.fxRate * o.qty;
       if (Math.abs(expect - o.cost) > 0.02) costMismatch.push({ id: o.itemId, got: o.cost, expect: Math.round(expect * 100) / 100, qty: o.qty, fx: o.fxRate });
     }
   }
