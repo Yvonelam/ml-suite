@@ -90,6 +90,7 @@ const VIEWS = [
   { key: 'claims', name: '05-退货与投诉' },
   { key: 'ads', name: '06-广告投放' },
   { key: 'box', name: '07-箱唛裁切' },
+  { key: 'profit', name: '08-产品利润' },
 ];
 
 // 旧链接自检：/search/ 和 /boxmark/ 这两个独立页**已退役** ——
