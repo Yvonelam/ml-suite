@@ -1674,6 +1674,16 @@ async function getBocFxRates(currencies) {
 }
 function readProfitCosts() { try { return JSON.parse(fs.readFileSync(privateDataFile('product-profit.json'), 'utf8')) || {}; } catch { return {}; } }
 function saveProfitCosts(data) { fs.writeFileSync(privateDataFile('product-profit.json'), JSON.stringify(data, null, 2), 'utf8'); }
+/* 保存成本 / 改税率之后，必须让「订单利润」和「Listing 预估」两个缓存一起失效。
+   踩过的坑（2026-12-10）：订单缓存的 key 是 `ads-v2-total|<uid>|...`，而失效代码按 `<uid>|` 前缀删 ——
+   **前缀根本对不上**，一条都删不掉。于是保存完成本后 30 秒内再查（切页自动加载也是这条路径），
+   拿到的仍是按旧成本算出来的结果，表现就是「明明保存了，利润还是老数」。 */
+function dropProfitCaches() {
+  const uid = String(auth.currentUserId());
+  const hit = (k) => k.startsWith(uid + '|') || k.startsWith('ads-v2-total|' + uid + '|');  // 后者兼容旧前缀
+  for (const k of profitOrderCache.keys()) if (hit(k)) profitOrderCache.delete(k);
+  for (const k of profitCache.keys()) if (hit(k)) profitCache.delete(k);
+}
 // 利润页设置：税费估算税率。没设置过就用 DEFAULT_TAX_RATE，永远返回一个合法的小数税率。
 function readProfitSettings() {
   try {
@@ -1778,7 +1788,7 @@ app.get('/api/ml/profit/orders', async (req,res)=>{
     // 以前这里按 90 天整天拦死，导致「按年看利润」根本点不出来；现在只兜底一年的极度请求，
     // 超过 90 天时广告费在下面降级为「未计入净利润」，订单照常核算。
     if (rejectTooWideRange(res, from, to, MAX_PROFIT_SPAN_DAYS, '利润统计日期')) return;
-    const cacheKey=`ads-v2-total|${auth.currentUserId()}|${u.id}|${from}|${to}`,cached=profitOrderCache.get(cacheKey);
+    const cacheKey=`${auth.currentUserId()}|profit-order|${u.id}|${from}|${to}`,cached=profitOrderCache.get(cacheKey);
     const summaryOnly=req.query.summary==='1';
     const     toSummary=(data,cachedValue)=>({
       ok:true,range:data.range,updatedAt:data.updatedAt,cached:!!cachedValue,ads:data.ads,fx:data.fx,
@@ -1875,7 +1885,9 @@ app.get('/api/ml/profit/orders', async (req,res)=>{
       if(line.shipmentTotal!==null&&line.shipmentCurrency===currency){const groupRevenue=shipmentGroupRevenue[line.shipmentGroup]||0;shippingShare=groupRevenue?line.shipmentTotal*line.revenue/groupRevenue:0;}
       else if(line.shipmentTotal===0&&line.shipmentCurrency===currency)shippingShare=0;
       const costReady=saved&&saved.costCny!==''&&saved.costCny!==undefined&&saved.costCny!==null&&saved.freightCny!==''&&saved.freightCny!==undefined&&saved.freightCny!==null;
-      const costLocal=costReady&&fx?(Number(saved.costCny)+Number(saved.freightCny))*fx*line.qty+(Number(saved.otherFee)||0)*line.qty:null;
+      // 三个字段都是**人民币**，先统一乘 fx 换成当地币再乘件数。
+      // （以前 otherFee 少乘了一次 fx，只要填了「其他费用」利润就会偏，只是目前大家都没填才没显形）
+      const costLocal=costReady&&fx?(Number(saved.costCny)+Number(saved.freightCny)+(Number(saved.otherFee)||0))*fx*line.qty:null;
       const feeTotal=feeKnown?saleFeeUnit*line.qty:null,allKnown=feeKnown&&shippingShare!==null&&line.taxShare!==null&&costLocal!==null;
       // 取消 / 退款单照常算收入与费用（好让你看清「丢了多少钱」），但利润恒为 null，
       // 绝不进合计 —— 退款后平台会把佣金退回，硬算出来的「利润」是假数。
@@ -2132,9 +2144,7 @@ app.put('/api/ml/profit/settings', (req,res)=>{
   if(!Number.isFinite(n)||n<0||n>=1)return res.status(400).json({error:'税率需为 0 ~ 1 之间的小数（8% 填 0.08）'});
   const next=saveProfitSettings({ taxRate:n });
   // 税率变了，利润缓存全部失效，下次查询会用新税率重算
-  const prefix=auth.currentUserId()+'|';
-  for(const key of profitOrderCache.keys())if(key.startsWith(prefix))profitOrderCache.delete(key);
-  for(const key of profitCache.keys())if(key.startsWith(prefix))profitCache.delete(key);
+  dropProfitCaches();
   res.json({ ok:true, ...next, defaultTaxRate:DEFAULT_TAX_RATE });
 });
 app.put('/api/ml/profit/items', (req,res)=>{
@@ -2149,7 +2159,7 @@ app.put('/api/ml/profit/items', (req,res)=>{
     all[id]={...(all[id]||{}),...next};
   }
   saveProfitCosts(all);
-  const prefix=auth.currentUserId()+'|'; for(const key of profitCache.keys())if(key.startsWith(prefix))profitCache.delete(key);for(const key of profitOrderCache.keys())if(key.startsWith(prefix))profitOrderCache.delete(key);
+  dropProfitCaches();
   res.json({ok:true,saved:rows.length});
 });
 app.put('/api/ml/profit/items/:id', (req,res)=>{
@@ -2158,7 +2168,7 @@ app.put('/api/ml/profit/items/:id', (req,res)=>{
   const next={costCny:num(req.body?.costCny),freightCny:num(req.body?.freightCny),otherFee:num(req.body?.otherFee)};
   if(Object.values(next).includes(null))return res.status(400).json({error:'费用必须是大于等于 0 的数字'});
   const all=readProfitCosts();all[id]=next;saveProfitCosts(all);
-  const prefix=auth.currentUserId()+'|'; for(const key of profitCache.keys())if(key.startsWith(prefix))profitCache.delete(key);for(const key of profitOrderCache.keys())if(key.startsWith(prefix))profitOrderCache.delete(key);
+  dropProfitCaches();
   res.json({ok:true,cost:next});
 });
 

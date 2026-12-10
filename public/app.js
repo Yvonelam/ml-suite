@@ -869,8 +869,12 @@ function bindProfitEvents(){
       $('#profitRows')?.querySelectorAll('.profit-input').forEach(input=>{const x=profitItems.find(v=>v.id===input.dataset.id);if(!x)return;x.cost=x.cost||{};x.cost[input.dataset.field]=input.value===''?'':Number(input.value);});
       const payload={items:profitItems.map(x=>({id:x.id,costCny:x.cost?.costCny??'',freightCny:x.cost?.freightCny??'',otherFee:x.cost?.otherFee??''}))};
       const r=await fetch('/api/ml/profit/items',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();if(!r.ok)throw Error(d.error||'保存失败');
-      $('#profitStatus').textContent='已保存 '+d.saved+' 个 Listing 的产品成本与头程到当前账户。';
+      // 保存之后必须把「按订单计算利润」重算一遍：只写状态行的话，屏幕上还是上一次的表，
+      // 用户会以为「我明明保存了，利润根本没按新成本算」（2026-12-10 的反馈就是这么来的）。
+      const hasOrderTable=!!(lastProfitOrderData&&lastProfitOrderData.orders&&lastProfitOrderData.orders.length);
+      $('#profitStatus').textContent='已保存 '+d.saved+' 个 Listing 的产品成本与头程到当前账户。'+(hasOrderTable?' 正在按新成本重算订单利润…':'');
       if(typeof toast==='function')toast('费用数据已保存');
+      if(hasOrderTable)loadProfitOrders(true);
     }catch(err){$('#profitStatus').textContent='保存失败：'+err.message;}
     finally{button.disabled=false;button.textContent='保存成本与头程';}
   });
@@ -892,7 +896,10 @@ function bindProfitEvents(){
   });
   $('#profitRows')?.addEventListener('change',async e=>{const input=e.target.closest('.profit-input');if(!input)return;const x=profitItems.find(v=>v.id===input.dataset.id);if(!x)return;const field=input.dataset.field,val=input.value===''?'':Number(input.value);if(val!==''&&(!Number.isFinite(val)||val<0)){input.value='';return;}
     x.cost=x.cost||{costCny:'',freightCny:'',otherFee:''};x.cost[field]=val;renderProfitListings();
-    try{const r=await fetch('/api/ml/profit/items/'+encodeURIComponent(x.id),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(x.cost)});const d=await r.json();if(!r.ok)throw Error(d.error||'保存失败');$('#profitStatus').textContent='该 Listing 的产品成本与头程已保存到当前账户。';}
+    try{const r=await fetch('/api/ml/profit/items/'+encodeURIComponent(x.id),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(x.cost)});const d=await r.json();if(!r.ok)throw Error(d.error||'保存失败');
+      // 单行改完不自动重算（每次失焦都重查一遍太贵），但必须说清楚表格还是旧的
+      const staleRow=!!(lastProfitOrderData&&lastProfitOrderData.orders&&lastProfitOrderData.orders.length);
+      $('#profitStatus').textContent='该 Listing 的产品成本与头程已保存到当前账户。'+(staleRow?'（订单利润表仍是旧数据 —— 点「查询并计算」按新成本更新）':'');}
     catch(err){$('#profitStatus').textContent=err.message;}
   });
 }
