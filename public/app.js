@@ -194,11 +194,14 @@ function profitCalc(x) {
 }
 function renderProfitListings() {
   const q=($('#profitSearch')?.value||'').trim().toLowerCase(), rows=$('#profitRows'); if(!rows)return;
-  const list=profitItems.filter(x=>!q||x.title.toLowerCase().includes(q)||x.id.toLowerCase().includes(q));
-  rows.innerHTML=list.length?list.map(x=>'<tr><td><div class="profit-product">'+(x.thumbnail?'<img src="'+escHtml(imgUrl(x.thumbnail))+'" alt="">':'<span class="profit-thumb">ML</span>')+'<div><a target="_blank" rel="noopener" href="'+escHtml(x.permalink)+'">'+escHtml(x.title)+'</a><small>'+escHtml(x.id)+' · '+escHtml(x.site)+'</small></div></div></td><td><input class="profit-input" type="number" min="0" step="0.01" data-field="costCny" data-id="'+escHtml(x.id)+'" value="'+escHtml(x.cost?.costCny??'')+'" placeholder="0.00"></td><td><input class="profit-input" type="number" min="0" step="0.01" data-field="freightCny" data-id="'+escHtml(x.id)+'" value="'+escHtml(x.cost?.freightCny??'')+'" placeholder="0.00"></td></tr>').join(''):'<tr><td colspan="3" class="empty">'+(profitItems.length?'没有匹配的商品':'当前账户没有读取到在售 Listing')+'</td></tr>';
+  // 在售排前面、已下架排后面：已下架的 Listing 已经没有货，但历史订单还在用它的成本算利润
+  const list=profitItems.filter(x=>!q||x.title.toLowerCase().includes(q)||x.id.toLowerCase().includes(q))
+    .slice().sort((a,b)=>(a.offline?1:0)-(b.offline?1:0));
+  rows.innerHTML=list.length?list.map(x=>'<tr'+(x.offline?' class="profit-offline"':'')+'><td><div class="profit-product">'+(x.thumbnail?'<img src="'+escHtml(imgUrl(x.thumbnail))+'" alt="">':'<span class="profit-thumb">ML</span>')+'<div><a target="_blank" rel="noopener" href="'+escHtml(x.permalink)+'">'+escHtml(x.title)+'</a><small>'+escHtml(x.id)+' · '+escHtml(x.site)+(x.offline?' · <b>已下架，历史订单仍按此成本算利润</b>':'')+'</small></div></div></td><td><input class="profit-input" type="number" min="0" step="0.01" data-field="costCny" data-id="'+escHtml(x.id)+'" value="'+escHtml(x.cost?.costCny??'')+'" placeholder="0.00"></td><td><input class="profit-input" type="number" min="0" step="0.01" data-field="freightCny" data-id="'+escHtml(x.id)+'" value="'+escHtml(x.cost?.freightCny??'')+'" placeholder="0.00"></td></tr>').join(''):'<tr><td colspan="3" class="empty">'+(profitItems.length?'没有匹配的商品':'当前账户没有读取到在售 Listing')+'</td></tr>';
   const costCnt=$('#profitCostCnt');if(costCnt){costCnt.textContent=String(profitItems.length);costCnt.hidden=!profitItems.length;}
+  const offCnt=profitItems.filter(x=>x.offline).length;
   $('#profitStatus').textContent=profitItems.length
-    ? ('已加载 '+profitItems.length+' 个在售 Listing。请填写人民币产品成本与头程，并保存到当前账户。'
+    ? ('已加载 '+(profitItems.length-offCnt)+' 个在售 Listing'+(offCnt?('，另有 '+offCnt+' 个「已下架但仍有历史订单」的 Listing（灰底那几行，其成本照样参与利润计算）'):'')+'。请填写人民币产品成本与头程，并保存到当前账户。'
        + (profitShippingAvailable?'':'（美客多已下线「按 Listing 预估尾程运费」，这一页的预估暂时算不出含运费的完整利润；真实运费与利润看「按订单计算利润」）'))
     : '暂时没有可显示的 Listing。';
 }

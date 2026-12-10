@@ -41,10 +41,10 @@ const PORT = process.env.PORT || 3000;
 
 // 利润页「税费」估算税率：平台没代扣税时（巴西站 order.taxes 恒为 null、payments.taxes_amount 恒为 0），
 // 按订单收入 × 这个比例估一笔税费计入利润。
-// ⚠ 2026-12-10 修正：原默认 8%，但用 11 月「工具 46,929 vs 实际 26,000」反推，
-//   真实税负约是售价的 **15%**（差 6.86 个点正好抹平 2.07 万）。8% 会让利润系统性高估。
-//   这个数仍只是估算，各店实际税负不同，利润页可以按百分比自己改，改完自动重算。
-const DEFAULT_TAX_RATE = 0.15;
+// ⚠ 2026-12-10：这个数**只是兜底默认值**，各店实际税负差很多，以利润页里保存的为准（本店实测 9%）。
+//   同一天曾误把「工具 4.7 万 vs 到手 2.6 万」全归因成税率低，实际税确实是 9% ——
+//   剩下的差额在汇率（中行折算价 vs 实际结汇）、Full 仓储费、以及人工等经营开销，不在这一个参数里。
+const DEFAULT_TAX_RATE = 0.09;
 
 // 所有 API 响应禁止浏览器缓存：否则忽略/回复后刷新页面可能拿到旧数据
 app.use((req, res, next) => {
@@ -2152,7 +2152,23 @@ app.get('/api/ml/profit/listings', async (req, res) => {
       const d=await mlItemsBatch(batch);
       for(const row of (Array.isArray(d)?d:[])){const b=row?.body;if(b?.id&&b.status==='active')items.push(b);}
     }
-    const costs=readProfitCosts(), currencies=[...new Set(items.map(x=>x.currency_id).filter(Boolean))], rates=await getBocFxRates(currencies);
+    const costs=readProfitCosts();
+    /* 已保存成本、但当前**不在「在售」列表**里的 Listing（paused / closed / 售完下架）。
+       踩过的坑（2026-12-10）：MLB4463974607 状态 paused、库存 0，但历史订单还在，
+       利润计算照样读它的成本（头程填的 8 元，而同一款在售链接填的是 33.1）。
+       这一页原来只拉 status=active，于是它在界面上彻底消失 ——
+       用户改不了、也不知道它在影响利润，只能看到「怎么凭空多了个 8 元头程」。
+       现在把它补回来并标 offline，让成本表看得见、改得动。 */
+    const activeIdSet=new Set(items.map(x=>String(x.id)));
+    const offIds=Object.keys(costs).filter(id=>!activeIdSet.has(id));
+    const offItems=[];
+    for(let i=0;i<offIds.length;i+=20){
+      try{
+        const d=await mlItemsBatch(offIds.slice(i,i+20));
+        for(const row of (Array.isArray(d)?d:[])){const b=row&&row.body;if(b&&b.id)offItems.push(b);}
+      }catch{/* 取不到就只留 id，仍然显示，别让它再次隐身 */}
+    }
+    const currencies=[...new Set([...items,...offItems].map(x=>x.currency_id).filter(Boolean))], rates=await getBocFxRates(currencies);
     const output=[];
     for(let i=0;i<items.length;i+=8){
       const batch=await Promise.all(items.slice(i,i+8).map(async item=>{
@@ -2173,7 +2189,18 @@ app.get('/api/ml/profit/listings', async (req, res) => {
         return {id,title:item.title||`商品 ${id}`,permalink:item.permalink||'',thumbnail:item.thumbnail||'',price,currency,site,fee,feeError,shipping,shippingError,fxRate:Number(rates[currency]?.localPerCny||0),fxCnyPer100:Number(rates[currency]?.cnyPer100||0),fxPublishedAt:rates[currency]?.publishedAt||'',fxRateType:rates[currency]?.rateType||'',fxSource:'中国银行牌价',cost:costs[id]||{costCny:'',freightCny:'',otherFee:''}};
       })); output.push(...batch);
     }
-    const data={ok:true,items:output,total,loaded:items.length,truncated:total>ids.length,shippingAvailable:output.some(x=>x.shipping!=null),updatedAt:Date.now()}; profitCache.set(key,{at:Date.now(),data}); res.json(data);
+    /* 把「已下架但仍有成本记录」的补进列表：排在有货的后面，标 offline，前端打标签 */
+    const offById={};for(const b of offItems)offById[String(b.id)]=b;
+    for(const id of offIds){
+      const b=offById[id]||{}, currency=b.currency_id||'', price=Number(b.price)||0;
+      output.push({id,title:b.title||`商品 ${id}（平台已取不到资料）`,permalink:b.permalink||'',thumbnail:b.thumbnail||'',
+        price,currency,site:b.site_id||u.site_id,status:b.status||'unknown',offline:true,
+        fee:null,feeError:'',shipping:null,shippingError:'',
+        fxRate:Number(rates[currency]?.localPerCny||0),fxCnyPer100:Number(rates[currency]?.cnyPer100||0),
+        fxPublishedAt:rates[currency]?.publishedAt||'',fxRateType:rates[currency]?.rateType||'',fxSource:'中国银行牌价',
+        cost:costs[id]});
+    }
+    const data={ok:true,items:output,total,loaded:items.length,offline:offIds.length,truncated:total>ids.length,shippingAvailable:output.some(x=>x.shipping!=null),updatedAt:Date.now()}; profitCache.set(key,{at:Date.now(),data}); res.json(data);
   } catch(e){sendMlError(res,e);}
 });
 // 利润页设置：税费估算税率（按账号存，不进仓库）
