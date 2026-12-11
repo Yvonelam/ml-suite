@@ -3955,6 +3955,20 @@ async function attachOrderBriefs(claims) {
     c.orderTotal = b.total;
     c.orderCurrency = b.currency;
     c.orderItems = b.items || [];
+    // 纠纷里没写数量时，用订单件数兜底（卡片上「数量：-」看着像没读到）
+    if (!c.quantity) c.quantity = c.orderItems.reduce((s, it) => s + (Number(it.qty) || 0), 0) || 0;
+  }
+  /* 订单对象里的 item.thumbnail 经常是空的，商品图得另外取一次。
+     只补前 40 个商品，够一屏用了，别为了几张缩略图把接口打爆。 */
+  const needPic = [...new Set(claims.flatMap(c => (c.orderItems || []).filter(it => !it.thumbnail).map(it => it.itemId)).filter(Boolean))].slice(0, 40);
+  if (needPic.length) {
+    try {
+      const info = await mlItemInfo(needPic);
+      for (const c of claims) for (const it of (c.orderItems || [])) {
+        const m = info[it.itemId];
+        if (m) { if (!it.thumbnail) it.thumbnail = m.thumbnail || ''; if (!it.title) it.title = m.title || ''; }
+      }
+    } catch { /* 图取不到不影响数字 */ }
   }
 }
 
