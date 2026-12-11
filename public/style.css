@@ -821,3 +821,16 @@ a.ppv:hover{background:rgba(255,255,255,.05)}
 /* 认不出型号的那一组：用中性灰，别和识别出来的系列抢视觉 */
 .profit-table tr.profit-series-unknown td{background:rgba(148,163,184,.07);border-top:1px solid rgba(148,163,184,.22)}
 .profit-table tr.profit-series-unknown .profit-series b{color:var(--mut)}
+
+/* 纠纷卡片上的「买家下单时间 + 买了什么」 */
+.corder{margin:10px 0 2px;padding:9px 11px;border:1px solid rgba(56,189,248,.22);border-radius:9px;background:rgba(56,189,248,.05)}
+.corder-h{font-size:11px;color:var(--mut)}
+.corder-h b{color:var(--ink);font-weight:600}
+.corder-st{padding:1px 6px;border-radius:5px;background:rgba(255,255,255,.07);font-size:10px;color:var(--ink)}
+.corder-item{display:flex;align-items:center;gap:8px;margin-top:7px;font-size:11px}
+.corder-item img,.corder-ph{width:26px;height:26px;border-radius:5px;object-fit:cover;border:1px solid var(--bd);flex:none}
+.corder-ph{display:grid;place-items:center;font-size:8px;color:var(--cyan);background:var(--s3)}
+.corder-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.corder-q{color:var(--mut);flex:none}
+.corder-p{flex:none;color:var(--ink);font-weight:600;opacity:.9}
+.corder-unknown{font-size:11px;color:var(--mut)}

@@ -3904,6 +3904,60 @@ app.get('/api/ml/product-quant', async (req, res) => {
 });
 
 // ---- 退货与投诉（售后） ----
+/* 纠纷卡片上的「买家什么时候买的、买了什么」。
+   纠纷对象本身只有 resource_id（订单号），不含下单时间和商品，所以按订单号回查一次。
+   同一订单可能被多条纠纷引用（也常在翻页时重复出现），用 10 分钟内存缓存兜住。 */
+const orderBriefCache = new Map();
+async function mlOrderBrief(orderId) {
+  const key = String(orderId || '');
+  if (!key) return null;
+  const hit = orderBriefCache.get(key);
+  if (hit && Date.now() - hit.at < 600000) return hit.data;
+  let data = null;
+  try {
+    const o = await mlRequest(`/orders/${encodeURIComponent(key)}`);
+    data = {
+      id: key,
+      date: o.date_created || '',
+      status: o.status || '',
+      currency: o.currency_id || '',
+      total: Number(o.total_amount) || 0,
+      items: (o.order_items || []).map(it => ({
+        itemId: String(it.item?.id || ''),
+        title: it.item?.title || '',
+        thumbnail: it.item?.thumbnail || '',
+        qty: Number(it.quantity) || 1,
+        price: Number(it.unit_price) || 0,
+      })),
+    };
+  } catch (e) {
+    // 订单取不到不影响纠纷本身，留空即可（别让一条 403 把整页打挂）
+    data = { id: key, date: '', status: '', currency: '', total: 0, items: [], error: String((e && e.message) || e) };
+  }
+  if (orderBriefCache.size > 500) orderBriefCache.clear();
+  orderBriefCache.set(key, { at: Date.now(), data });
+  return data;
+}
+// 给一批纠纷补上订单摘要（并发 6，够快又不会被限流）
+async function attachOrderBriefs(claims) {
+  const ids = [...new Set((claims || []).map(c => c && c.resourceId).filter(Boolean))];
+  if (!ids.length) return;
+  const briefs = {};
+  for (let i = 0; i < ids.length; i += 6) {
+    const part = await Promise.all(ids.slice(i, i + 6).map(async id => [id, await mlOrderBrief(id)]));
+    for (const [id, b] of part) briefs[id] = b;
+  }
+  for (const c of claims) {
+    const b = c && c.resourceId ? briefs[c.resourceId] : null;
+    if (!b) continue;
+    c.orderDate = b.date;
+    c.orderStatus = b.status;
+    c.orderTotal = b.total;
+    c.orderCurrency = b.currency;
+    c.orderItems = b.items || [];
+  }
+}
+
 app.get('/api/ml/claims', async (req, res) => {
   try {
     if (req.query.demo === '1') return res.json(demoClaims());
@@ -3943,6 +3997,8 @@ app.get('/api/ml/claims', async (req, res) => {
         lastSender: t.lastSender, lastReceiver: t.lastReceiver, awaitingSeller: t.awaitingSeller && nc.canSendNow,
       };
     });
+    // 补「买家什么时候买的 / 买了什么」——纠纷卡片上直接能看到，不用再点进订单
+    await attachOrderBriefs(claims);
     // ---- 第二个通道：Pós-venda 未读私信 ----
     // 纠纷关掉后买家仍然能说话，只查 status=opened 永远看不到（2026-11-04 的漏提醒就是这么来的）。
     // 这里并入同一份结果：能对上纠纷的（claim_ids / 同订单）就地升级为「买家咨询」，
@@ -3965,12 +4021,13 @@ app.get('/api/ml/claims', async (req, res) => {
         hit.needAction = true;
       }
       return {
-        ...it, id, ignored,
+        ...it, id, ignored, resourceId: String(it.orderId || ''),
         category: 'buyer', categoryLabel: CLAIM_CAT.buyer.label, categoryDesc: CLAIM_CAT.buyer.desc,
         needAction: !ignored, awaitingSeller: true, messageCount: it.messages || 1,
         source: 'post-sale',
       };
     });
+    await attachOrderBriefs(postSale);
 
     // 各类计数（基于当前所取全部数据）；已忽略单独计数
     const counts = { all: claims.length, mediation: 0, buyer: 0, auto: 0, todo: 0, ignored: 0, postSale: 0 };
@@ -4008,6 +4065,8 @@ app.get('/api/ml/claims/:id', async (req, res) => {
     const category = classifyClaim(nc, t);
     const meta = CLAIM_CAT[category] || CLAIM_CAT.auto;
     const ignored = isIgnored(nc.id);
+    // 详情面板也要能直接看到买家下单时间与商品
+    await attachOrderBriefs([nc]);
     res.json({
       ok: true, sellerId: String(u.id),
       claim: {
