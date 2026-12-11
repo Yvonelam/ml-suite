@@ -79,14 +79,19 @@ function findBrowser() {
     await send('Network.disable');
 
     await send('Page.navigate', { url: HOST + '/index.html#claims' });
-    // 默认停在「待我处理」，没有待办时是空的 —— 切到「平台调解」才有卡片可验
     await sleep(1500);
-    await ev("(()=>{const b=document.querySelector('#claimTabs button[data-k=\"mediation\"]');if(b)b.click();return !!b})()");
-    let cards = 0;
-    for (let i = 0; i < 60; i++) { cards = await ev("document.querySelectorAll('#claimBody .ccard').length||0"); if (cards > 0) break; await sleep(700); }
-    await sleep(1800);
-    cards = await ev("document.querySelectorAll('#claimBody .ccard').length||0");
-    console.log('  卡片数 ' + cards);
+    // 默认停在「待我处理」，没有待办时是空的 —— 挨个页签试，找到有卡片的那个再断言
+    let cards = 0, tab = '';
+    for (const k of ['mediation', 'buyer', 'auto', 'ignored', 'closed', 'todo']) {
+      await ev(`(()=>{const b=document.querySelector('#claimTabs button[data-k="${k}"]');if(b)b.click();return !!b})()`);
+      for (let i = 0; i < 30; i++) {
+        cards = await ev("document.querySelectorAll('#claimBody .ccard').length||0");
+        if (cards > 0) break;
+        await sleep(600);
+      }
+      if (cards > 0) { tab = k; break; }
+    }
+    console.log('  页签 ' + (tab || '(全部为空)') + ' 有 ' + cards + ' 张卡片');
     if (!cards) {
       const dbg = await ev("({href:location.href,hasBody:!!document.querySelector('#claimBody'),body:(document.querySelector('#claimBody')?document.querySelector('#claimBody').innerText:document.body.innerText).replace(/\\s+/g,' ').slice(0,160)})");
       console.log('  诊断：' + JSON.stringify(dbg));
