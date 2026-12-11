@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+/**
+ * probe-claims-order-ui.js —— 纠纷卡片上「买家下单时间 / 买了什么」是否正常显示（只读）
+ *
+ * 断言：
+ *   1) 卡片里出现 🛒 下单区块
+ *   2) 区块里带「买家下单：<时间>」
+ *   3) 至少一条商品行（含 ×数量）
+ *   4) 页面无脚本异常
+ *
+ * 用法：node probe-claims-order-ui.js
+ */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const http = require('http');
+
+const HOST = 'http://127.0.0.1:' + (process.env.PORT || 3000);
+const PORT = 9334;
+const OUT = path.join(__dirname, 'shots');
+
+function getJson(url) {
+  return new Promise((res, rej) => {
+    const r = http.get(url, (s) => { let d = ''; s.on('data', (c) => d += c); s.on('end', () => { try { res(JSON.parse(d)); } catch (e) { rej(e); } }); });
+    r.on('error', rej); r.setTimeout(5000, () => { r.destroy(); rej(new Error('timeout')); });
+  });
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function findBrowser() {
+  return ['C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Microsoft/Edge/Application/msedge.exe'].find(p => fs.existsSync(p));
+}
+
+(async () => {
+  const browser = findBrowser();
+  if (!browser) { console.log('没找到 Chrome/Edge'); process.exit(1); }
+  const { profileDir } = require('./cdp-tmp');
+  const child = spawn(browser, [
+    '--headless=new', '--remote-debugging-port=' + PORT, '--no-first-run', '--no-default-browser-check',
+    '--disable-gpu', '--no-proxy-server', '--hide-scrollbars', '--mute-audio',
+    '--window-size=1360,1250', '--user-data-dir=' + profileDir('ml-claims-'), 'about:blank',
+  ], { stdio: 'ignore' });
+
+  let ws = null, msgId = 0;
+  const pending = new Map();
+  const send = (m, p = {}) => { const id = ++msgId; ws.send(JSON.stringify({ id, method: m, params: p })); return new Promise((res, rej) => { pending.set(id, { res, rej }); setTimeout(() => { if (pending.has(id)) { pending.delete(id); rej(new Error(m + ' 超时')); } }, 30000); }); };
+  const ev = async (x) => { const r = await send('Runtime.evaluate', { expression: x, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error('eval 出错'); return r.result.value; };
+
+  let pass = 0, fail = 0;
+  const ok = (c, t, extra) => { if (c) { pass++; console.log('  ✓ ' + t); } else { fail++; console.log('  ✗ ' + t + (extra ? ' → ' + extra : '')); } };
+
+  try {
+    let target = null;
+    for (let i = 0; i < 80; i++) { try { const l = await getJson('http://127.0.0.1:' + PORT + '/json/list'); target = l.find(t => t.type === 'page'); if (target) break; } catch (e) { } await sleep(250); }
+    if (!target) throw new Error('调试端口没起来');
+    ws = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((res, rej) => { ws.addEventListener('open', res); ws.addEventListener('error', () => rej(new Error('ws 失败'))); });
+    ws.addEventListener('message', (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); } });
+    await send('Page.enable'); await send('Runtime.enable');
+    const errs = [];
+    ws.addEventListener('message', (e) => {
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      if (m.method === 'Runtime.exceptionThrown') errs.push(JSON.stringify(m.params.exceptionDetails).slice(0, 180));
+      if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errs.push((m.params.args || []).map(a => a.value || a.description).join(' ').slice(0, 180));
+    });
+
+    const dev = JSON.parse(fs.readFileSync(path.join(__dirname, 'auth-data', 'dev-login.json'), 'utf8'));
+    const ck = await new Promise((res, rej) => {
+      const b = Buffer.from(JSON.stringify({ username: dev.username, password: dev.password }));
+      const r = http.request(HOST + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': b.length } },
+        s => { s.resume(); s.on('end', () => { const c = [].concat(s.headers['set-cookie'] || []).find(v => v.startsWith('ml_session=')); c ? res(decodeURIComponent(c.split(';')[0].slice(11))) : rej(new Error('登录失败')); }); });
+      r.on('error', rej); r.write(b); r.end();
+    });
+    await send('Network.enable');
+    await send('Network.setCookie', { name: 'ml_session', value: ck, domain: '127.0.0.1', path: '/' });
+    await send('Network.disable');
+
+    await send('Page.navigate', { url: HOST + '/index.html#claims' });
+    // 等卡片渲染出来（要逐条拉订单摘要，比原来慢）
+    let cards = 0;
+    for (let i = 0; i < 60; i++) { cards = await ev("document.querySelectorAll('#claimBody .ccard').length||0"); if (cards > 0) break; await sleep(700); }
+    await sleep(1800);
+    cards = await ev("document.querySelectorAll('#claimBody .ccard').length||0");
+    console.log('  卡片数 ' + cards);
+    ok(cards > 0, '纠纷卡片已渲染', '卡片数 0');
+
+    const info = await ev(`(()=>{
+      const blocks=[...document.querySelectorAll('#claimBody .corder')];
+      const first=blocks[0]?blocks[0].innerText.replace(/\\s+/g,' ').trim():'';
+      const items=blocks.reduce((n,b)=>n+b.querySelectorAll('.corder-item').length,0);
+      return {blocks:blocks.length,items,first};
+    })()`);
+    console.log('  下单区块 ' + info.blocks + ' 个，商品行 ' + info.items + ' 条');
+    console.log('  示例：' + info.first.slice(0, 110));
+    ok(info.blocks >= 1, '卡片里有 🛒 下单区块');
+    ok(/买家下单[:：]/.test(info.first), '显示了下单时间', info.first.slice(0, 60));
+    ok(/\d{4}-\d{2}-\d{2}/.test(info.first), '时间格式正常（YYYY-MM-DD）', info.first.slice(0, 60));
+    ok(info.items >= 1, '显示了购买的商品与数量');
+    ok(errs.length === 0, '页面无脚本异常', errs.slice(0, 2).join(' | '));
+
+    await ev("(()=>{const s=document.querySelector('#skip');if(s)s.click();const sp=document.querySelector('#splash');if(sp)sp.style.display='none';return 1})()");
+    await sleep(500);
+    fs.mkdirSync(OUT, { recursive: true });
+    const shot = await send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(OUT, 'claims-order.png'), Buffer.from(shot.data, 'base64'));
+    console.log('  截图：shots/claims-order.png');
+    console.log('\n  ' + (fail ? '失败 ' + fail + ' 项' : '全部通过') + '：' + pass + ' 通过 / ' + fail + ' 失败\n');
+  } catch (e) {
+    console.error('探针失败：' + e.message); fail++;
+  } finally {
+    try { ws && ws.close(); } catch (e) { }
+    try { child.kill(); } catch (e) { }
+  }
+  process.exit(fail ? 1 : 0);
+})();
