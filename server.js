@@ -1098,7 +1098,7 @@ function normalizeQuestion(q, titles = {}) {
   const t = titles[String(q.item_id)] || {};
   return {
     id: q.id, text: q.text || '', status: q.status || '', date: q.date_created || '',
-    itemId: q.item_id || '', itemTitle: t.title || '', permalink: t.permalink || '',
+    itemId: q.item_id || '', itemTitle: t.title || '', itemThumb: t.thumbnail || '', permalink: t.permalink || '',
     fromId: (q.from && q.from.id) || q.from_id || '',
     answer: q.answer ? { text: q.answer.text || '', date: q.answer.date_created || '' } : null,
   };
@@ -3354,7 +3354,10 @@ app.get('/api/ml/questions', async (req, res) => {
     // 美客多默认按创建时间「升序」翻页（offset 0 = 最旧），显式指定倒序，保证「最新在前」
     const d = await mlRequest(`/questions/search?seller_id=${u.id}${stq}&limit=${limit}&offset=${offset}&sort_fields=date_created&sort_types=DESC`);
     const list = (d && (d.questions || d.results)) || [];
-    const titles = await mlItemTitles(list.map(q => q.item_id));
+    /* 用 mlItemInfo 而不是 mlItemTitles：一是能带上主图（卡片上一眼看出问的是哪个产品），
+       二是 mlItemTitles 内部把 id 截到 20 个 —— 一页最多 50 条提问时，
+       第 21 个之后的商品名全是空的，看起来就像「提问没显示信息」。 */
+    const titles = await mlItemInfo(list.map(q => q.item_id));
     res.json({ ok: true, total: (d && d.total) != null ? d.total : list.length, status, questions: list.map(q => normalizeQuestion(q, titles)) });
   } catch (e) { sendMlError(res, e); }
 });

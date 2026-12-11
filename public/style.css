@@ -834,3 +834,14 @@ a.ppv:hover{background:rgba(255,255,255,.05)}
 .corder-q{color:var(--mut);flex:none}
 .corder-p{flex:none;color:var(--ink);font-weight:600;opacity:.9}
 .corder-unknown{font-size:11px;color:var(--mut)}
+
+/* 提问卡片上的「关联商品」小卡：主图 + 标题 + Listing ID */
+.qitem-k{font-size:10px;color:var(--mut);letter-spacing:.04em;flex:none}
+.qprod{display:flex;align-items:center;gap:8px;min-width:0;flex:1;padding:6px 9px;border:1px solid var(--bd2);border-radius:9px;background:rgba(255,255,255,.03)}
+.qprod img,.qprod-ph{width:34px;height:34px;border-radius:6px;object-fit:cover;border:1px solid var(--bd);flex:none}
+.qprod-ph{display:grid;place-items:center;font-size:9px;color:var(--cyan);background:var(--s3)}
+.qprod-t{min-width:0;display:block}
+.qprod-t a{display:block;max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);font-size:12px}
+.qprod-t a:hover{color:var(--cyan)}
+.qprod-t small{display:block;color:var(--mut);font-size:9px;margin-top:2px}
+.qtext-empty{color:var(--mut);font-style:italic}

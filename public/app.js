@@ -3630,12 +3630,19 @@ async function loadQuestions() {
    卖家能拿到的只有公开字段（昵称、城市、是否也是卖家），真实姓名/电话受平台隐私保护。
    一次最多 20 个 id，服务端还有 6 小时缓存，所以列表页直接批量取不会打爆配额。 */
 async function fetchBuyers(ids) {
-  const uniq = [...new Set((ids || []).filter(Boolean).map(String))].slice(0, 20);
+  const uniq = [...new Set((ids || []).filter(Boolean).map(String))];
   if (!uniq.length) return {};
-  try {
-    const d = await mlGet('/api/ml/buyers?ids=' + uniq.join(','));
-    return (d && d.buyers) || {};
-  } catch { return {}; }
+  /* 一次最多 20 个 id（平台限制），这里要**分批取完**再合并。
+     以前是 slice(0,20) —— 一页 50 条提问时，第 21 个买家之后全是「买家 123456」，
+     看着就像「提问不显示信息」。 */
+  const out = {};
+  for (let i = 0; i < uniq.length; i += 20) {
+    try {
+      const d = await mlGet('/api/ml/buyers?ids=' + uniq.slice(i, i + 20).join(','));
+      Object.assign(out, (d && d.buyers) || {});
+    } catch { /* 单批失败不影响其它批 */ }
+  }
+  return out;
 }
 /* 买家卡片上那一行身份信息 */
 function buyerLine(b, fromId) {
@@ -3746,9 +3753,15 @@ function renderQuestions(d, buyers = {}) {
     : '';
   const cards = list.map(q => {
     const un = q.status === 'UNANSWERED';
-    const item = q.itemTitle
-      ? (q.permalink ? '<a href="' + escHtml(q.permalink) + '" target="_blank" rel="noreferrer">' + escHtml(q.itemTitle) + '</a>' : escHtml(q.itemTitle))
-      : ('商品 ' + escHtml(q.itemId || '-'));
+    /* 关联商品做成一块小卡片：主图 + 标题 + Listing ID。
+       只写一行文字时，同一款有 5 个颜色链接，根本分不清买家问的是哪一个。 */
+    const prodTitle = q.itemTitle || ('商品 ' + (q.itemId || '-'));
+    const prodLink = q.permalink ? '<a href="' + escHtml(q.permalink) + '" target="_blank" rel="noreferrer">' + escHtml(prodTitle) + '</a>' : escHtml(prodTitle);
+    const item = '<span class="qprod">'
+      + (q.itemThumb ? '<img src="' + escHtml(imgUrl(q.itemThumb)) + '" alt="">' : '<span class="qprod-ph">ML</span>')
+      + '<span class="qprod-t">' + prodLink
+      + '<small>' + escHtml(q.itemId || '-') + (q.itemTitle ? '' : ' · 商品资料读取失败') + '</small></span>'
+      + '</span>';
     let foot = '';
     if (q.answer) {
       foot = '<div class="qans"><b>✅ 我方回复</b><div class="qans-t">' + escHtml(q.answer.text) + '</div>'
@@ -3769,8 +3782,8 @@ function renderQuestions(d, buyers = {}) {
     const ops = '<div class="qops"><button class="btn ghost sm" data-qdel="' + escHtml(q.id) + '">🗑 删除提问</button></div>';
     return '<div class="qcard' + (un ? ' un' : '') + '">'
       + '<div class="qhead"><span>' + tag + '</span><span>' + fmtDate(q.date) + ' · 提问 #' + escHtml(q.id) + '</span></div>'
-      + '<div class="qtext">' + escHtml(q.text) + '</div>'
-      + '<div class="qitem">关联商品：' + item + '</div>' + who + foot + ops + '</div>';
+      + '<div class="qtext">' + (q.text ? escHtml(q.text) : '<span class="qtext-empty">（这条提问没有文字内容，可能是图片提问或已被买家删除）</span>') + '</div>'
+      + '<div class="qitem"><span class="qitem-k">关联商品</span>' + item + '</div>' + who + foot + ops + '</div>';
   }).join('');
   const pages = Math.max(1, Math.ceil(questionView.total / questionView.limit));
   const cur = Math.floor(questionView.offset / questionView.limit) + 1;
