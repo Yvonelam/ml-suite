@@ -457,7 +457,7 @@ function startTunnel() {
   console.log('[2/2] 正在建立 Cloudflare 临时隧道（地址每次重启都会变）· 协议 ' + tunnelProtocol);
   console.log('      想要固定地址：双击「配置固定域名.bat」\n');
   tunnel = spawn(CF_BIN, ['tunnel', '--no-autoupdate', '--metrics', '127.0.0.1:' + CF_METRICS_PORT, ...protoArgs, '--url', 'http://127.0.0.1:' + PORT], {
-    cwd: ROOT, env: process.env,
+    cwd: ROOT, env: tunnelEnv(),
     windowsHide: HIDE_CHILD_WINDOWS,   // 无控制台模式下别弹黑框（见顶部说明）
   });
 
