@@ -19,8 +19,15 @@ function findPipe() {
   return '';
 }
 
-const PIPE = findPipe();
-if (!PIPE) { console.error('找不到 external-controller-pipe'); process.exit(1); }
+// 配置文件里写的是 sidecar-release，但实际服务进程用的是 production-… 变体，
+// 所以两种都试一遍，谁通谁用。
+const HASH = 'b9717dcdf6eddd0f8782d713fa77db68eb0345a06db7878f0e29158edbafe863';
+const PIPE_CANDIDATES = [
+  findPipe(),
+  '\\\\.\\pipe\\verge-mihomo-production-' + HASH,
+  '\\\\.\\pipe\\verge-mihomo-sidecar-release-' + HASH,
+].filter(Boolean);
+let PIPE = '';
 
 function api(method, p, body) {
   return new Promise((resolve) => {
@@ -41,7 +48,13 @@ function api(method, p, body) {
 
 (async () => {
   const cmd = process.argv[2] || '';
-  const v = await api('GET', '/version');
+  let v = { code: 0, body: '' };
+  for (const p of PIPE_CANDIDATES) {
+    PIPE = p;
+    v = await api('GET', '/version');
+    if (v.code === 200) break;
+  }
+  if (v.code !== 200) { console.error('Clash API 不可用:', v.body); process.exit(1); }
   console.log('pipe :', PIPE);
   console.log('版本 :', v.code, v.body.slice(0, 120));
 
