@@ -62,6 +62,20 @@ function releaseLock() {
   } catch (e) { }
 }
 
+// cloudflared 必须直连 Cloudflare 边缘。
+// 若继承系统的 HTTP(S)_PROXY（Clash/Mihomo），它会经代理去连 region*.v2.argotunnel.com，
+// 而 Clash 的 fake-ip 会把该域名解析成 198.18.x.x，TLS 握手直接 EOF：
+//   ERR Unable to establish connection with Cloudflare edge error="TLS handshake with edge error: EOF"
+// 结果就是隧道进程活着、/ready 还 200，但公网访问全是 Error 1033（2026-12-13 踩过）。
+// 所以给隧道单独准备一份「无代理」环境。
+function tunnelEnv() {
+  const e = { ...process.env };
+  for (const k of ['http_proxy', 'https_proxy', 'all_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']) delete e[k];
+  e.NO_PROXY = '*';
+  e.no_proxy = '*';
+  return e;
+}
+
 function banner(msg) {
   const line = '='.repeat(60);
   console.log('\n' + line + '\n  ' + msg + '\n' + line);
