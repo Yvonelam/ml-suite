@@ -437,7 +437,7 @@ function startTunnel() {
     // 注意：--metrics / --protocol 是 `tunnel` 子命令的 flag，必须放在 `run` **前面**；
     // 放到 run 后面 cloudflared 会直接打印 usage 然后退出（踩过）。
     tunnel = spawn(CF_BIN, ['tunnel', '--no-autoupdate', '--metrics', '127.0.0.1:' + CF_METRICS_PORT, ...protoArgs, 'run', '--token', tc.token], {
-      cwd: ROOT, env: process.env,
+      cwd: ROOT, env: tunnelEnv(),
       windowsHide: HIDE_CHILD_WINDOWS,   // 无控制台模式下别弹黑框（见顶部说明）
     });
 
