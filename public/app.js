@@ -4105,6 +4105,31 @@ function renderClaimTabs() {
   });
 }
 
+/* 买家下单信息区块：什么时候买的、买了什么。
+   纠纷卡片与 Pós-venda 私信卡片共用 —— 两边数据都由服务端 attachOrderBriefs() 按订单号补。 */
+function orderInfoBlock(c) {
+  const oItems = Array.isArray(c.orderItems) ? c.orderItems : [];
+  if (c.orderDate || oItems.length) {
+    return '<div class="corder">'
+      + '<div class="corder-h">🛒 买家下单：<b>' + escHtml(c.orderDate ? fmtDate(c.orderDate) : '时间未知') + '</b>'
+      + (c.orderTotal ? ' · 金额 <b>' + escHtml(money(c.orderTotal, c.orderCurrency)) + '</b>' : '')
+      + (c.orderStatus ? ' · 状态 <span class="corder-st">' + escHtml(c.orderStatus) + '</span>' : '')
+      + '</div>'
+      + oItems.map(it => '<div class="corder-item">'
+        + (it.thumbnail ? '<img src="' + escHtml(imgUrl(it.thumbnail)) + '" alt="">' : '<span class="corder-ph">ML</span>')
+        + '<span class="corder-t" title="' + escHtml(it.title || '') + '">' + escHtml(it.title || '(无标题)') + '</span>'
+        + '<span class="corder-q">×' + escHtml(it.qty) + '</span>'
+        + '<span class="corder-p">' + escHtml(money(it.price, c.orderCurrency)) + '</span>'
+        + '</div>').join('')
+      + '</div>';
+  }
+  const oid = c.resourceId || c.orderId || '';
+  if (!oid) return '';
+  return c.orderNotFound
+    ? '<div class="corder corder-unknown">🛒 订单 ' + escHtml(oid) + ' 在美客多已查不到（超出可查询期限或已归档），看不到下单时间与商品</div>'
+    : '<div class="corder corder-unknown">🛒 订单 ' + escHtml(oid) + ' 的下单信息读取失败（不影响回复买家）</div>';
+}
+
 function claimCard(c, buyers = {}) {
   const open = String(c.status).toLowerCase() === 'opened';
   const meta = CLAIM_CAT_META[c.category] || CLAIM_CAT_META.auto;
@@ -4123,23 +4148,7 @@ function claimCard(c, buyers = {}) {
   const ignBtn = c.ignored
     ? '<button class="btn ghost" data-unignore="' + escHtml(c.id) + '">↩️ 取消忽略</button>'
     : '<button class="btn ghost" data-ignore="' + escHtml(c.id) + '" title="收进「已忽略」，不再计入待我处理">🚫 忽略</button>';
-  /* 买家下单信息：什么时候买的、买的什么。纠纷对象本身没有这两项，
-     由服务端按 resourceId（订单号）回查订单补上。 */
-  const oItems = Array.isArray(c.orderItems) ? c.orderItems : [];
-  const orderBlock = (c.orderDate || oItems.length)
-    ? '<div class="corder">'
-      + '<div class="corder-h">🛒 买家下单：<b>' + escHtml(c.orderDate ? fmtDate(c.orderDate) : '时间未知') + '</b>'
-      + (c.orderTotal ? ' · 金额 <b>' + escHtml(money(c.orderTotal, c.orderCurrency)) + '</b>' : '')
-      + (c.orderStatus ? ' · 状态 <span class="corder-st">' + escHtml(c.orderStatus) + '</span>' : '')
-      + '</div>'
-      + oItems.map(it => '<div class="corder-item">'
-        + (it.thumbnail ? '<img src="' + escHtml(imgUrl(it.thumbnail)) + '" alt="">' : '<span class="corder-ph">ML</span>')
-        + '<span class="corder-t" title="' + escHtml(it.title || '') + '">' + escHtml(it.title || '(无标题)') + '</span>'
-        + '<span class="corder-q">×' + escHtml(it.qty) + '</span>'
-        + '<span class="corder-p">' + escHtml(money(it.price, c.orderCurrency)) + '</span>'
-        + '</div>').join('')
-      + '</div>'
-    : (c.resourceId ? '<div class="corder corder-unknown">🛒 订单 ' + escHtml(c.resourceId) + ' 的下单信息读取失败（不影响回复买家）</div>' : '');
+  const orderBlock = orderInfoBlock(c);
   return '<div class="ccard ' + meta.cls + (open ? ' open' : '') + (c.ignored ? ' ignored' : '') + '">'
     + '<div class="qhead"><span class="cbag ' + meta.cls + '">' + meta.ico + ' ' + escHtml(meta.label) + '</span>'
     + '<span>' + (open ? '⏳ 处理中' : '✅ ' + escHtml(c.status || '已关闭')) + ' · ' + fmtDate(c.date) + ' · 纠纷 #' + escHtml(c.id) + '</span></div>'
@@ -4191,6 +4200,7 @@ function postSaleCard(c, buyers = {}) {
     + '<div>会话：<b>' + escHtml(convState) + '</b></div>'
     + att
     + '</div>'
+    + orderInfoBlock(c)
     + '<div class="cacts"><span class="cwait">⚠️ 等你回复</span>'
     + (canReply ? '<span class="cact ok">可站内回复</span>' : '<span class="cact warn">会话被平台锁定，需去美客多处理</span>')
     + (c.ignored ? '<span class="cign">🚫 已忽略</span>' : '') + '</div>'

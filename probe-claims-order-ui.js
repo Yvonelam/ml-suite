@@ -110,6 +110,30 @@ function findBrowser() {
     ok(/买家下单[:：]/.test(info.first), '显示了下单时间', info.first.slice(0, 60));
     ok(/\d{4}-\d{2}-\d{2}/.test(info.first), '时间格式正常（YYYY-MM-DD）', info.first.slice(0, 60));
     ok(info.items >= 1, '显示了购买的商品与数量');
+
+    // 第二类卡片：Pós-venda 买家私信（.ccard.postsale）。用户明确要求这里也要显示下单信息，
+    // 之前它走的是独立渲染函数 postSaleCard()，漏了 🛒 区块。
+    let ps = { cards: 0, withBlock: 0, withItem: 0, sample: '' };
+    for (const k of ['buyer', 'todo']) {
+      await ev(`(()=>{const b=document.querySelector('#claimTabs button[data-k="${k}"]');if(b)b.click();return !!b})()`);
+      await sleep(1200);
+      const cur = await ev(`(()=>{
+        const cards=[...document.querySelectorAll('#claimBody .ccard.postsale')];
+        const blocks=cards.map(c=>c.querySelector('.corder')).filter(Boolean);
+        const withItem=blocks.filter(b=>b.querySelectorAll('.corder-item').length).length;
+        return {cards:cards.length,withBlock:blocks.length,withItem,sample:blocks[0]?blocks[0].innerText.replace(/\\s+/g,' ').trim().slice(0,120):''};
+      })()`);
+      if (cur.cards > ps.cards) ps = cur;
+      if (cur.cards && cur.withBlock) break;
+    }
+    console.log('  私信卡片 ' + ps.cards + ' 张，带 🛒 区块 ' + ps.withBlock + '，其中带商品行 ' + ps.withItem);
+    if (ps.sample) console.log('  示例：' + ps.sample);
+    // 数据层：看接口给 postSale 补了多少条订单信息（有 1 条 404 老订单属实查不到）
+    const pd = await ev(`(()=>{const ps=(typeof claimView!=='undefined'&&claimView.postSale)||[];return {n:ps.length,withItems:ps.filter(p=>(p.orderItems||[]).length).length,notFound:ps.filter(p=>p.orderNotFound).length}})()`);
+    console.log('  数据层 postSale：' + pd.n + ' 条，带商品 ' + pd.withItems + ' 条，平台查不到 ' + pd.notFound + ' 条');
+    ok(ps.cards >= 1, '存在 Pós-venda 私信卡片可验', '卡片数 0');
+    ok(ps.cards >= 1 && ps.withBlock === ps.cards, '每张私信卡片都有 🛒 下单区块', ps.withBlock + '/' + ps.cards);
+    ok(pd.n >= 1 && pd.withItems + pd.notFound >= pd.n, '每条私信订单都有结论（补到商品 / 明确说明平台查不到）', JSON.stringify(pd));
     ok(errs.length === 0, '页面无脚本异常', errs.slice(0, 2).join(' | '));
 
     await ev("(()=>{const s=document.querySelector('#skip');if(s)s.click();const sp=document.querySelector('#splash');if(sp)sp.style.display='none';return 1})()");

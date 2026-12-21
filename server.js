@@ -3935,7 +3935,10 @@ async function mlOrderBrief(orderId) {
     };
   } catch (e) {
     // 订单取不到不影响纠纷本身，留空即可（别让一条 403 把整页打挂）
-    data = { id: key, date: '', status: '', currency: '', total: 0, items: [], error: String((e && e.message) || e) };
+    // 404 单独标记：老订单在平台侧已归档/超出可查询期限，前端提示要说清，别让用户以为是我们的锅
+    const msg = String((e && e.message) || e);
+    const notFound = Number(e && e.status) === 404 || /not_found|do not exists|order not found/i.test(msg);
+    data = { id: key, date: '', status: '', currency: '', total: 0, items: [], error: msg, notFound };
   }
   if (orderBriefCache.size > 500) orderBriefCache.clear();
   orderBriefCache.set(key, { at: Date.now(), data });
@@ -3958,6 +3961,7 @@ async function attachOrderBriefs(claims) {
     c.orderTotal = b.total;
     c.orderCurrency = b.currency;
     c.orderItems = b.items || [];
+    if (b.notFound) c.orderNotFound = true;
     // 纠纷里没写数量时，用订单件数兜底（卡片上「数量：-」看着像没读到）
     if (!c.quantity) c.quantity = c.orderItems.reduce((s, it) => s + (Number(it.qty) || 0), 0) || 0;
   }
